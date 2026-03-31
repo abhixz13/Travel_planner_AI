@@ -4,6 +4,7 @@ All components are strongly typed with validation.
 """
 
 from __future__ import annotations
+from enum import Enum
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import List, Literal, Optional
 from datetime import time
@@ -23,10 +24,9 @@ class AccommodationOption(BaseModel):
     @field_validator('features')
     @classmethod
     def validate_features(cls, v: List[str]) -> List[str]:
-        """Ensure at least one feature."""
         if not v:
             return ["Family-friendly"]
-        return v[:5]  # Max 5 features
+        return v[:5]
 
 
 class TransportOption(BaseModel):
@@ -60,7 +60,6 @@ class Activity(BaseModel):
     @field_validator('tips')
     @classmethod
     def validate_tips(cls, v: List[str]) -> List[str]:
-        """Limit tips to max 3."""
         return v[:3]
 
 
@@ -81,45 +80,98 @@ class Restaurant(BaseModel):
     @field_validator('toddler_friendly_features')
     @classmethod
     def validate_features(cls, v: List[str]) -> List[str]:
-        """Ensure at least one toddler feature."""
         if not v:
             return ["Kids welcome"]
         return v[:4]
 
 
-# ======================== Time Slots ========================
+# ======================== Time Slots (Legacy — kept for backward compat) ========================
 
 class TimeSlot(BaseModel):
-    """A scheduled time slot within a day."""
+    """A scheduled time slot within a day (legacy 3-slot structure)."""
     slot_name: Literal["morning", "afternoon", "evening"] = Field(..., description="Time period")
     time_range: str = Field(..., description="Time range (e.g., '9:00 AM - 12:00 PM')")
     activity: Optional[Activity] = Field(None, description="Activity in this slot")
     restaurant: Optional[Restaurant] = Field(None, description="Restaurant in this slot")
 
-    @model_validator(mode='after')
-    def validate_has_content(self) -> 'TimeSlot':
-        """Ensure at least one of activity or restaurant is set."""
-        if self.activity is None and self.restaurant is None:
-            raise ValueError("TimeSlot must have either an activity or restaurant")
-        return self
+
+# ======================== New 5-slot schedule ========================
+
+class FullDaySchedule(BaseModel):
+    """
+    5-slot daily schedule replacing the legacy 3-slot structure.
+    Each slot is Optional so partial generation still validates.
+    """
+    breakfast: Optional[Restaurant] = Field(None, description="Morning meal, typically 7:30-9:00 AM")
+    morning_activity: Optional[Activity] = Field(None, description="Morning activity, typically 9:30 AM - 12:00 PM")
+    lunch: Optional[Restaurant] = Field(None, description="Midday meal, typically 12:30-1:30 PM")
+    afternoon_activity: Optional[Activity] = Field(None, description="Afternoon activity, typically 2:00-5:00 PM")
+    dinner: Optional[Restaurant] = Field(None, description="Evening meal, typically 6:30-8:00 PM")
+    evening_activity: Optional[Activity] = Field(None, description="Optional evening activity after dinner")
+
+
+# ======================== Departure & Return Day Models ========================
+
+class DepartureDay(BaseModel):
+    """Details for the departure travel day (Day 0 of the journey)."""
+    date: str = Field(..., description="Calendar date string, e.g., 'Saturday, October 5'")
+    home_to_airport_time: str = Field(..., description="Time to leave home for airport, e.g., '7:00 AM'")
+    flight_departure: str = Field(..., description="Flight departure details, e.g., '10:00 AM from LAX Terminal 5'")
+    flight_arrival: str = Field(..., description="Flight arrival details, e.g., '6:00 PM at NRT Terminal 2'")
+    flight_duration: str = Field(default="", description="Total flight time, e.g., '14h 30m'")
+    hotel_check_in: str = Field(..., description="Hotel check-in time, e.g., '8:00 PM at The Grand Hotel'")
+    first_dinner: Optional[Restaurant] = Field(None, description="First dinner recommendation near hotel")
+    notes: str = Field(default="", description="Extra tips for the departure day")
+
+
+class ReturnDay(BaseModel):
+    """Details for the return travel day (final day of the journey)."""
+    date: str = Field(..., description="Calendar date string, e.g., 'Friday, October 11'")
+    hotel_checkout: str = Field(..., description="Hotel checkout time, e.g., '11:00 AM'")
+    last_breakfast: Optional[Restaurant] = Field(None, description="Final breakfast near hotel before checkout")
+    airport_transfer: str = Field(..., description="Transfer to airport, e.g., 'Taxi/shuttle at 12:00 PM, ~40 min'")
+    flight_departure: str = Field(..., description="Return flight departure, e.g., '3:00 PM from NRT'")
+    flight_arrival: str = Field(..., description="Arrival home, e.g., '10:00 AM LAX next day'")
+    flight_duration: str = Field(default="", description="Total flight time")
+    notes: str = Field(default="", description="Extra tips for the return day")
+
+
+# ======================== Budget Summary ========================
+
+class TripBudgetSummary(BaseModel):
+    """Estimated cost breakdown for the entire trip."""
+    accommodation_total: int = Field(..., ge=0, description="Total accommodation cost (nights × price_per_night)")
+    activity_cost_estimate: int = Field(..., ge=0, description="Estimated total for all activities")
+    transport_cost_estimate: int = Field(..., ge=0, description="Transport cost (flights or driving)")
+    meals_cost_estimate: int = Field(default=0, ge=0, description="Estimated total meals budget")
+    grand_total_min: int = Field(..., ge=0, description="Conservative total estimate")
+    grand_total_max: int = Field(..., ge=0, description="High-end total estimate")
+    currency: str = Field(default="USD", description="Currency code")
+    notes: str = Field(default="", description="Budget notes or caveats")
+
+
+# ======================== Day Itinerary ========================
+
+class DayType(str, Enum):
+    departure = "departure"
+    full_day = "full_day"
+    return_day = "return_day"
 
 
 class DayItinerary(BaseModel):
-    """Complete itinerary for a single day."""
-    day_number: int = Field(..., ge=1, le=7, description="Day number (1-7)")
-    theme: str = Field(..., description="Day theme (e.g., 'Marine Exploration')")
-    morning: TimeSlot = Field(..., description="Morning slot (9am-12pm)")
-    afternoon: TimeSlot = Field(..., description="Afternoon slot (12pm-5pm)")
-    evening: TimeSlot = Field(..., description="Evening slot (5pm-9pm)")
+    """Complete itinerary for a single full activity day."""
+    day_number: int = Field(..., ge=1, le=9, description="Day number (1-based, for full activity days only)")
+    date: Optional[str] = Field(None, description="Calendar date, e.g., 'Sunday, October 6'")
+    theme: str = Field(..., description="Day theme, e.g., 'Cultural Immersion'")
+    day_type: DayType = Field(default=DayType.full_day, description="Type of day")
 
-    @field_validator('morning', 'afternoon', 'evening')
-    @classmethod
-    def validate_slot_name(cls, v: TimeSlot, info) -> TimeSlot:
-        """Ensure slot_name matches the field name."""
-        field_name = info.field_name
-        if v.slot_name != field_name:
-            v.slot_name = field_name
-        return v
+    # New 5-slot schedule (preferred)
+    schedule: Optional[FullDaySchedule] = Field(None, description="5-slot daily schedule (breakfast → morning → lunch → afternoon → dinner)")
+
+    # Legacy 3-slot fields — kept for backward compatibility; set to None in new itineraries
+    morning: Optional[TimeSlot] = Field(None, description="(Legacy) morning slot")
+    afternoon: Optional[TimeSlot] = Field(None, description="(Legacy) afternoon slot")
+    evening: Optional[TimeSlot] = Field(None, description="(Legacy) evening slot")
 
 
 # ======================== Complete Itinerary ========================
@@ -128,9 +180,9 @@ class TripMetadata(BaseModel):
     """Trip overview information."""
     destination: str = Field(..., description="Primary destination")
     origin: str = Field(..., description="Starting location")
-    departure_date: str = Field(..., description="Departure date (YYYY-MM-DD)")
-    return_date: str = Field(..., description="Return date (YYYY-MM-DD)")
-    duration_days: int = Field(..., ge=1, le=7, description="Trip duration")
+    departure_date: str = Field(..., description="Departure date (YYYY-MM-DD or readable)")
+    return_date: str = Field(..., description="Return date (YYYY-MM-DD or readable)")
+    duration_days: int = Field(..., ge=1, le=9, description="Trip duration in activity days (excluding travel days)")
     purpose: str = Field(..., description="Trip purpose")
     travel_pack: Literal["solo", "couple", "family", "friends", "other"] = Field(
         ..., description="Travel party type"
@@ -158,10 +210,24 @@ class StructuredItinerary(BaseModel):
         description="1-3 transport options (recommended option should be first)"
     )
 
+    # Travel days (departure + return)
+    departure_day: Optional[DepartureDay] = Field(
+        None, description="Departure travel day details (home → airport → hotel)"
+    )
+    return_day: Optional[ReturnDay] = Field(
+        None, description="Return travel day details (hotel → airport → home)"
+    )
+
+    # Full activity days
     days: List[DayItinerary] = Field(
         default_factory=list,
-        max_length=7,
-        description="Day-by-day itinerary (empty until hotel selected)"
+        max_length=9,
+        description="Full activity days (empty until hotel selected)"
+    )
+
+    # Budget summary
+    budget_summary: Optional[TripBudgetSummary] = Field(
+        None, description="Estimated trip cost breakdown"
     )
 
     pro_tips: List[str] = Field(
@@ -172,8 +238,7 @@ class StructuredItinerary(BaseModel):
     @field_validator('days')
     @classmethod
     def validate_days_sequential(cls, v: List[DayItinerary]) -> List[DayItinerary]:
-        """Ensure days are numbered sequentially from 1 (if any days exist)."""
-        if not v:  # Allow empty list
+        if not v:
             return v
         sorted_days = sorted(v, key=lambda d: d.day_number)
         for i, day in enumerate(sorted_days, start=1):
@@ -184,25 +249,20 @@ class StructuredItinerary(BaseModel):
     @field_validator('pro_tips')
     @classmethod
     def validate_tips(cls, v: List[str]) -> List[str]:
-        """Limit to 10 tips."""
         return v[:10]
 
 
 # ======================== Helper Functions ========================
 
 def validate_itinerary(data: dict) -> StructuredItinerary:
-    """
-    Validate raw dictionary against StructuredItinerary schema.
-    Raises ValidationError with detailed messages if invalid.
-    """
     return StructuredItinerary.model_validate(data)
 
 
-def itinerary_to_dict(itinerary: StructuredItinerary) -> dict:
-    """Convert StructuredItinerary to dictionary (for storage)."""
-    return itinerary.model_dump()
+def itinerary_to_dict(itinerary) -> dict:
+    if isinstance(itinerary, BaseModel):
+        return itinerary.model_dump()
+    return dict(itinerary)
 
 
 def dict_to_itinerary(data: dict) -> StructuredItinerary:
-    """Convert dictionary to StructuredItinerary (from storage)."""
     return StructuredItinerary.model_validate(data)

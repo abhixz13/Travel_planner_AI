@@ -99,7 +99,7 @@ def _gather_trip_facts(state: GraphState) -> Tuple[Dict[str, Any], Dict[str, Any
 def _register_structured_components(state: GraphState, itinerary: StructuredItinerary) -> None:
     """
     Register all components from the structured itinerary.
-    No fuzzy parsing - direct registration from validated objects.
+    Supports both the new 5-slot schedule and the legacy 3-slot structure.
     """
     logger.debug("Registering structured components...")
 
@@ -109,11 +109,22 @@ def _register_structured_components(state: GraphState, itinerary: StructuredItin
             "metadata": {},
             "accommodation": None,
             "transport": None,
-            "days": {}
+            "days": {},
+            "departure_day": None,
+            "return_day": None,
+            "budget_summary": None,
         }
 
     # Register metadata
     state["itinerary_components"]["metadata"] = itinerary_to_dict(itinerary.metadata)
+
+    # Register departure / return days
+    if itinerary.departure_day:
+        state["itinerary_components"]["departure_day"] = itinerary_to_dict(itinerary.departure_day)
+    if itinerary.return_day:
+        state["itinerary_components"]["return_day"] = itinerary_to_dict(itinerary.return_day)
+    if itinerary.budget_summary:
+        state["itinerary_components"]["budget_summary"] = itinerary_to_dict(itinerary.budget_summary)
 
     # Register transport options
     for idx, transport_opt in enumerate(itinerary.transport_options):
@@ -122,89 +133,73 @@ def _register_structured_components(state: GraphState, itinerary: StructuredItin
             component_data={
                 **itinerary_to_dict(transport_opt),
                 "option_index": idx,
-                "is_primary": (idx == 0)  # First option is primary/recommended
+                "is_primary": (idx == 0),
             },
             component_type="transport"
         )
     logger.debug(f"Registered {len(itinerary.transport_options)} transport options")
 
     # Register accommodation options
-    # First option becomes primary, rest are alternatives
     primary_hotel = itinerary.accommodation_options[0]
     alternatives = [itinerary_to_dict(h) for h in itinerary.accommodation_options[1:]]
-
     register_component(
         state,
         component_data={
             **itinerary_to_dict(primary_hotel),
             "alternatives": alternatives,
-            "selected": False  # Not yet selected by user
+            "selected": False,
         },
         component_type="accommodation"
     )
     logger.debug(f"Registered accommodation: {primary_hotel.name} (+ {len(alternatives)} alternatives)")
 
-    # Register daily activities
+    # Register daily activities — prefer new 5-slot schedule, fall back to legacy 3-slot
     for day in itinerary.days:
         day_num = day.day_number
 
-        # Register morning slot
-        if day.morning.activity:
-            register_component(
-                state,
-                component_data=itinerary_to_dict(day.morning.activity),
-                component_type="activity",
-                day_number=day_num,
-                time_slot="morning"
-            )
-        elif day.morning.restaurant:
-            register_component(
-                state,
-                component_data=itinerary_to_dict(day.morning.restaurant),
-                component_type="restaurant",
-                day_number=day_num,
-                time_slot="morning"
-            )
+        if day.schedule is not None:
+            # New 5-slot structure
+            sched = day.schedule
+            slot_map = [
+                ("breakfast", "restaurant", sched.breakfast),
+                ("morning_activity", "activity", sched.morning_activity),
+                ("lunch", "restaurant", sched.lunch),
+                ("afternoon_activity", "activity", sched.afternoon_activity),
+                ("dinner", "restaurant", sched.dinner),
+                ("evening_activity", "activity", sched.evening_activity),
+            ]
+            for slot_name, comp_type, comp in slot_map:
+                if comp is not None:
+                    register_component(
+                        state,
+                        component_data=itinerary_to_dict(comp),
+                        component_type=comp_type,
+                        day_number=day_num,
+                        time_slot=slot_name,
+                    )
+        else:
+            # Legacy 3-slot fallback
+            def _reg_legacy_slot(slot, slot_name: str):
+                if slot is None:
+                    return
+                if slot.activity:
+                    register_component(state, itinerary_to_dict(slot.activity), "activity", day_num, slot_name)
+                elif slot.restaurant:
+                    register_component(state, itinerary_to_dict(slot.restaurant), "restaurant", day_num, slot_name)
 
-        # Register afternoon slot
-        if day.afternoon.activity:
-            register_component(
-                state,
-                component_data=itinerary_to_dict(day.afternoon.activity),
-                component_type="activity",
-                day_number=day_num,
-                time_slot="afternoon"
-            )
-        elif day.afternoon.restaurant:
-            register_component(
-                state,
-                component_data=itinerary_to_dict(day.afternoon.restaurant),
-                component_type="restaurant",
-                day_number=day_num,
-                time_slot="afternoon"
-            )
-
-        # Register evening slot
-        if day.evening.activity:
-            register_component(
-                state,
-                component_data=itinerary_to_dict(day.evening.activity),
-                component_type="activity",
-                day_number=day_num,
-                time_slot="evening"
-            )
-        elif day.evening.restaurant:
-            register_component(
-                state,
-                component_data=itinerary_to_dict(day.evening.restaurant),
-                component_type="restaurant",
-                day_number=day_num,
-                time_slot="evening"
-            )
+            _reg_legacy_slot(day.morning, "morning")
+            _reg_legacy_slot(day.afternoon, "afternoon")
+            _reg_legacy_slot(day.evening, "evening")
 
         logger.debug(f"Registered Day {day_num} - {day.theme}")
 
-    logger.info(f"✓ Registered all components: {len(itinerary.accommodation_options)} hotels, {len(itinerary.days)} days")
+    logger.info(
+        "✓ Registered all components: %d hotels, %d activity days, departure_day=%s, return_day=%s",
+        len(itinerary.accommodation_options),
+        len(itinerary.days),
+        itinerary.departure_day is not None,
+        itinerary.return_day is not None,
+    )
 
 
 def _build_structured_prompt(facts: Dict[str, Any], research: Dict[str, Any], hotel_selected: bool = False) -> str:
@@ -270,70 +265,94 @@ SPECIFIC REQUIREMENTS:
 - Tailor recommendations to the specific travel party mentioned in purpose
 """
     else:
-        # Stage 2: Full itinerary with daily activities
+        # Stage 2: Full journey itinerary — departure day, activity days, return day, budget
+        dep_date = facts.get('dates', {}).get('departure', '')
+        ret_date = facts.get('dates', {}).get('return', '')
         prompt = f"""
-Create a COMPLETE {duration}-day itinerary for a {pack} trip to {dest}.
+Create a COMPLETE full-journey itinerary for a {pack} trip from {facts.get('origin', 'unspecified')} to {dest}.
+The trip covers departure day through return day — every day of the journey from leaving home to returning.
 
-**APPLY COMMON SENSE - THIS IS CRITICAL:**
-Trip purpose: {purpose}
-Travel party: {pack}
-
-Use human judgment when creating recommendations:
-- If traveling with toddlers/infants: Prioritize shorter activities (60-90 min max), avoid long car rides, include nap time considerations
-- If traveling with young children: Include age-appropriate activities, family-friendly restaurants with kids menus
-- If traveling with seniors/elderly: Choose accessible venues, moderate pace activities, comfortable accommodations with elevators
-- If purpose mentions accessibility needs: Ensure all venues are wheelchair accessible
-- Match activity intensity and duration to the travelers' actual capabilities
-
-**TRANSPORTATION - USE EXACT OPTIONS FROM RESEARCH:**
-- **CRITICAL**: Extract and use the EXACT transport options already presented in the research data
-- DO NOT generate new transport modes or options
-- The research already contains options that were presented to the user (e.g., Drive, Fly, Hybrid)
-- Parse each option from the research recommendations and structure it
-- Preserve the original option details: mode, duration, costs, pros/cons
-- If research mentions "Drive", "Fly", "Hybrid" - use those exact modes
-- DO NOT add "train", "bus", or other modes not mentioned in research
-- Set recommended=true ONLY for the option the research recommended
-
-CRITICAL REQUIREMENTS:
-1. Extract and use the exact transport options from research (preserve the modes mentioned - typically Drive, Fly, Hybrid)
-2. Generate EXACTLY 3 accommodation options with real names and prices
-3. Create a complete schedule for each day with:
-   - Morning slot (9am-12pm): One activity OR restaurant
-   - Afternoon slot (12pm-5pm): One activity OR restaurant
-   - Evening slot (5pm-9pm): One activity OR restaurant
-4. For activities: Extract duration and cost from research if available; if not mentioned, provide reasonable estimates
-5. All restaurants must have specific meal times and family-friendly features
-6. Include 5-10 practical pro tips specific to the travel party
-
-TRIP DETAILS:
+**TRIP DETAILS:**
 - Origin: {facts.get('origin', 'unspecified')}
 - Destination: {dest}
-- Duration: {duration} days
-- Dates: {facts.get('dates', {}).get('departure')} to {facts.get('dates', {}).get('return')}
+- Departure date: {dep_date}
+- Return date: {ret_date}
+- Activity days: {duration} full days
 - Purpose: {purpose}
 - Travel party: {pack}
 
-RESEARCH DATA TO USE:
+**APPLY COMMON SENSE:**
+- Toddlers/infants: activities ≤ 90 min, include meal breaks, nap-friendly scheduling
+- Young children: age-appropriate activities, kids menus at restaurants
+- Seniors/elderly: accessible venues, moderate pace, rest time
+- Match intensity to the actual travel party
+
+=== DEPARTURE DAY (departure_day field) ===
+Generate a `departure_day` object with:
+- date: readable calendar date for {dep_date} (e.g. "Saturday, October 5")
+- home_to_airport_time: what time to leave home for the airport (allow 2-3h before flight)
+- flight_departure: flight info from origin (e.g. "10:00 AM from LAX Terminal 5")
+- flight_arrival: arrival info at destination (e.g. "6:00 PM at NRT Terminal 2")
+- flight_duration: total flight time
+- hotel_check_in: check-in time and hotel name (e.g. "8:00 PM at [Hotel Name]")
+- first_dinner: a Restaurant object — first dinner near the hotel after arrival
+- notes: any useful tip for travel day
+
+=== FULL ACTIVITY DAYS (days field) ===
+Generate {duration} full activity days. For EACH day:
+- day_number: 1 through {duration}
+- date: calendar date (add day_number-1 days to {dep_date}), e.g. "Sunday, October 6"
+- theme: catchy day theme
+- day_type: "full_day"
+- morning: null, afternoon: null, evening: null (leave these null — use schedule instead)
+- schedule: a FullDaySchedule with ALL of these slots:
+  * breakfast: Restaurant object — morning meal around 7:30-8:30 AM
+  * morning_activity: Activity object — main morning experience around 9:30-11:30 AM
+  * lunch: Restaurant object — midday meal around 12:30-1:30 PM
+  * afternoon_activity: Activity object — afternoon experience around 2:00-4:30 PM
+  * dinner: Restaurant object — evening meal around 6:30-7:30 PM
+  * evening_activity: Activity object — optional evening experience (show, dessert walk, etc.) OR null
+
+=== RETURN DAY (return_day field) ===
+Generate a `return_day` object with:
+- date: readable calendar date for {ret_date}
+- hotel_checkout: checkout time (typically 11:00 AM)
+- last_breakfast: a Restaurant object — final breakfast near hotel before checkout
+- airport_transfer: how/when to get to airport (e.g. "Taxi at 12:00 PM, ~40 min drive")
+- flight_departure: return flight info (e.g. "3:00 PM from NRT Terminal 2")
+- flight_arrival: arrival home info (e.g. "10:00 AM LAX next day")
+- flight_duration: total return flight time
+- notes: any useful tip for the return day
+
+=== BUDGET SUMMARY (budget_summary field) ===
+Calculate a `budget_summary` object:
+- accommodation_total: price_per_night × {duration} nights (use selected hotel price)
+- activity_cost_estimate: sum of adult entry fees for all activities × number of adults
+- transport_cost_estimate: total flight or driving cost from research
+- meals_cost_estimate: estimate total meal costs (~$20-40/person/meal × meals × people)
+- grand_total_min: conservative total (accommodation + transport + low estimates)
+- grand_total_max: high-end total
+- currency: "USD"
+- notes: brief notes about what is/isn't included
+
+=== TRANSPORT & ACCOMMODATION ===
+- Transport: Extract exact options from research. Set recommended=true on the best option.
+- Accommodation: Generate EXACTLY 3 hotel options with real names and prices.
+  The SELECTED_HOTEL in research (if present) must appear as accommodation_options[0].
+
+=== PRO TIPS ===
+Include 5-10 specific, practical pro tips for {pack} traveling to {dest}.
+Surface these prominently — they should be specific and useful, not generic.
+
+RESEARCH DATA:
 {json.dumps(research, indent=2)}
 
-SPECIFIC REQUIREMENTS:
-- Use actual hotel names, prices, and features from research
-- Use actual activity names, costs, and details from research
-- All times must be specific (e.g., "09:30 AM", not "morning")
-- **HANDLING COSTS AND DURATIONS:**
-  - If exact cost found in research: Use it (e.g., "$25 per person", "$150/night")
-  - If range in research: Use the range (e.g., "$15-20", "from $99")
-  - If not in research: Use "Check website" or "Free" if clearly a free attraction
-  - DO NOT make up specific prices (e.g., don't invent "$23" if research says nothing)
-  - For duration: If research mentions it (e.g., "2-3 hours"), use it
-  - If not mentioned: Provide typical estimate (e.g., "60-90 minutes for zoo visit")
-- **CRITICAL**: For transport costs, provide BOTH:
-  - cost_per_person: Per adult price (from research)
-  - total_cost_estimate: Total for the entire family/group (from research)
-  - cost_notes: Clear explanation (e.g., "for 2 adults, 1 toddler under 3")
-- Make it actionable - travelers could follow this plan directly
-- Tailor recommendations to the specific travel party mentioned in purpose
+REQUIREMENTS:
+- All times must be specific (e.g., "09:30 AM", "2:00 PM")
+- Use real names from research where possible; use reasonable estimates where not
+- For costs: use research data where available; estimate otherwise (don't fabricate)
+- For transport costs: cost_per_person (per adult) AND total_cost_estimate (entire group)
+- Make the plan directly followable — a traveler should be able to follow it day by day
 """
     return prompt
 
@@ -507,8 +526,8 @@ def compose_itinerary(state: GraphState) -> GraphState:
     llm = ChatOpenAI(
         model="gpt-4o-mini",
         temperature=0.5,
-        max_tokens=3000,
-        request_timeout=60
+        max_tokens=5000,
+        request_timeout=90
     )
 
     logger.info("Composer generating structured itinerary...")

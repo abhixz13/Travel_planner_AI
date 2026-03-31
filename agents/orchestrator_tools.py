@@ -484,7 +484,7 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
 
     prompt = _build_structured_prompt(facts, full_research, hotel_selected=hotel_selected)
 
-    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.5, max_tokens=3000)
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.5, max_tokens=5000)
 
     try:
         itinerary_obj: StructuredItinerary = _generate_with_retries(llm, prompt, max_retries=2)

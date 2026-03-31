@@ -2,6 +2,8 @@
 
 **{{ metadata.origin }}** → **{{ metadata.destination }}** • {{ metadata.departure_date }} to {{ metadata.return_date }} • *{{ metadata.purpose }}*
 
+---
+
 ## 🚗 Getting There
 
 {% for option in transport_options %}
@@ -28,39 +30,140 @@
 {% endfor %}
 {% endif %}
 
+
 {% if days %}
-## 📅 Day-by-Day Itinerary
+## 📅 Full Journey Schedule
+
+{% if departure_day %}
+---
+### ✈️ Departure Day — {{ departure_day.date }}
+
+| | |
+|---|---|
+| 🏠 Leave home | **{{ departure_day.home_to_airport_time }}** |
+| 🛫 Depart | **{{ departure_day.flight_departure }}** |
+| 🛬 Arrive | **{{ departure_day.flight_arrival }}** |
+{% if departure_day.flight_duration %}| ⏱ Flight time | {{ departure_day.flight_duration }} |{% endif %}
+| 🏨 Check in | **{{ departure_day.hotel_check_in }}** |
+
+{% if departure_day.notes %}*{{ departure_day.notes }}*{% endif %}
+
+{% if departure_day.first_dinner %}
+🍽️ **{{ departure_day.first_dinner.time }}** First dinner: **{{ departure_day.first_dinner.name }}** ({{ departure_day.first_dinner.cuisine }}, {{ departure_day.first_dinner.price_range }}) — {{ departure_day.first_dinner.description }}
+{% endif %}
+
+{% endif %}
+
+---
 
 {% for day in days %}
-**Day {{ day.day_number }}: {{ day.theme }}**
+### 📅 Day {{ day.day_number }}{% if day.date %} — {{ day.date }}{% endif %}: {{ day.theme }}
 
+{% if day.schedule %}
+{% set s = day.schedule %}
+
+{% if s.breakfast %}
+🥐 **{{ s.breakfast.time }}** Breakfast at **{{ s.breakfast.name }}** ({{ s.breakfast.cuisine }}, {{ s.breakfast.price_range }}) — {{ s.breakfast.description }}
+{% endif %}
+
+{% if s.morning_activity %}
+🌅 **{{ s.morning_activity.time_start }}** {{ s.morning_activity.name }} ({{ s.morning_activity.duration_minutes }}min{% if s.morning_activity.cost_adult %}, ${{ s.morning_activity.cost_adult | int }}/adult{% endif %}) — {{ s.morning_activity.description }}{% if s.morning_activity.tips %} *Tip: {{ s.morning_activity.tips[0] }}*{% endif %}
+{% endif %}
+
+{% if s.lunch %}
+🍜 **{{ s.lunch.time }}** Lunch at **{{ s.lunch.name }}** ({{ s.lunch.cuisine }}, {{ s.lunch.price_range }}) — {{ s.lunch.description }}
+{% endif %}
+
+{% if s.afternoon_activity %}
+☀️ **{{ s.afternoon_activity.time_start }}** {{ s.afternoon_activity.name }} ({{ s.afternoon_activity.duration_minutes }}min{% if s.afternoon_activity.cost_adult %}, ${{ s.afternoon_activity.cost_adult | int }}/adult{% endif %}) — {{ s.afternoon_activity.description }}{% if s.afternoon_activity.tips %} *Tip: {{ s.afternoon_activity.tips[0] }}*{% endif %}
+{% endif %}
+
+{% if s.dinner %}
+🍽️ **{{ s.dinner.time }}** Dinner at **{{ s.dinner.name }}** ({{ s.dinner.cuisine }}, {{ s.dinner.price_range }}) — {{ s.dinner.description }}
+{% endif %}
+
+{% if s.evening_activity %}
+🌙 **{{ s.evening_activity.time_start }}** {{ s.evening_activity.name }} ({{ s.evening_activity.duration_minutes }}min) — {{ s.evening_activity.description }}
+{% endif %}
+
+{% else %}
+{# Legacy 3-slot fallback #}
+{% if day.morning %}
 {% if day.morning.activity %}
 🌅 **{{ day.morning.activity.time_start }}** {{ day.morning.activity.name }} ({{ day.morning.activity.duration_minutes }}min{% if day.morning.activity.cost_adult %}, ${{ day.morning.activity.cost_adult }}{% endif %}) — {{ day.morning.activity.description }}{% if day.morning.activity.tips %} *{{ day.morning.activity.tips[0] }}*{% endif %}
 {% elif day.morning.restaurant %}
 🌅 **{{ day.morning.restaurant.time }}** {{ day.morning.restaurant.meal_type | title }} at {{ day.morning.restaurant.name }} ({{ day.morning.restaurant.cuisine }}, {{ day.morning.restaurant.price_range }}) — {{ day.morning.restaurant.description }}
 {% endif %}
+{% endif %}
 
+{% if day.afternoon %}
 {% if day.afternoon.activity %}
 ☀️ **{{ day.afternoon.activity.time_start }}** {{ day.afternoon.activity.name }} ({{ day.afternoon.activity.duration_minutes }}min{% if day.afternoon.activity.cost_adult %}, ${{ day.afternoon.activity.cost_adult }}{% endif %}) — {{ day.afternoon.activity.description }}{% if day.afternoon.activity.tips %} *{{ day.afternoon.activity.tips[0] }}*{% endif %}
 {% elif day.afternoon.restaurant %}
 ☀️ **{{ day.afternoon.restaurant.time }}** {{ day.afternoon.restaurant.meal_type | title }} at {{ day.afternoon.restaurant.name }} ({{ day.afternoon.restaurant.cuisine }}, {{ day.afternoon.restaurant.price_range }}) — {{ day.afternoon.restaurant.description }}
 {% endif %}
+{% endif %}
 
+{% if day.evening %}
 {% if day.evening.activity %}
 🌙 **{{ day.evening.activity.time_start }}** {{ day.evening.activity.name }} ({{ day.evening.activity.duration_minutes }}min{% if day.evening.activity.cost_adult %}, ${{ day.evening.activity.cost_adult }}{% endif %}) — {{ day.evening.activity.description }}{% if day.evening.activity.tips %} *{{ day.evening.activity.tips[0] }}*{% endif %}
 {% elif day.evening.restaurant %}
 🌙 **{{ day.evening.restaurant.time }}** {{ day.evening.restaurant.meal_type | title }} at {{ day.evening.restaurant.name }} ({{ day.evening.restaurant.cuisine }}, {{ day.evening.restaurant.price_range }}) — {{ day.evening.restaurant.description }}
 {% endif %}
+{% endif %}
 
+{% endif %}
+
+---
 {% endfor %}
 
-## 💡 Pro Tips
+{% if return_day %}
+### ✈️ Return Day — {{ return_day.date }}
+
+{% if return_day.last_breakfast %}
+🥐 **Last morning**: Breakfast at **{{ return_day.last_breakfast.name }}** ({{ return_day.last_breakfast.cuisine }}, {{ return_day.last_breakfast.price_range }}) — {{ return_day.last_breakfast.description }}
+
+{% endif %}
+
+| | |
+|---|---|
+| 🏨 Checkout | **{{ return_day.hotel_checkout }}** |
+| 🚕 To airport | {{ return_day.airport_transfer }} |
+| 🛫 Depart | **{{ return_day.flight_departure }}** |
+| 🛬 Arrive home | **{{ return_day.flight_arrival }}** |
+{% if return_day.flight_duration %}| ⏱ Flight time | {{ return_day.flight_duration }} |{% endif %}
+
+{% if return_day.notes %}*{{ return_day.notes }}*{% endif %}
+
+{% endif %}
+
+{% if budget_summary %}
+---
+## 💰 Estimated Trip Budget
+
+| Category | Cost |
+|---|---|
+| 🏨 Accommodation ({{ metadata.duration_days }} nights) | ${{ budget_summary.accommodation_total }} |
+| 🎭 Activities | ${{ budget_summary.activity_cost_estimate }} |
+| ✈️ Transport | ${{ budget_summary.transport_cost_estimate }} |
+{% if budget_summary.meals_cost_estimate %}| 🍽️ Meals | ${{ budget_summary.meals_cost_estimate }} |{% endif %}
+| **💵 Grand Total** | **${{ budget_summary.grand_total_min }}–${{ budget_summary.grand_total_max }}** |
+
+*Currency: {{ budget_summary.currency }}{% if budget_summary.notes %} • {{ budget_summary.notes }}{% endif %}*
+
+{% endif %}
+
+{% if pro_tips %}
+---
+## 💡 Pro Tips for Your Trip
+
 {% for tip in pro_tips %}
 • {{ tip }}
 {% endfor %}
+{% endif %}
 
-**Ready to refine?** Let me know about any changes to activities, timing, or arrangements!
+**Ready to refine?** Let me know about any changes to activities, meals, timing, or arrangements!
 
 {% else %}
-**Choose your hotel** (reply 1, 2, or 3) to see your detailed day-by-day itinerary!
+**Choose your hotel** (reply 1, 2, or 3) to see your detailed full-journey itinerary — including departure day, daily plans with meals, return day, and a budget summary!
 {% endif %}
