@@ -571,6 +571,23 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
             }
             changed = True
 
+        # Fill missing day.date values from metadata.departure_date
+        from datetime import datetime as _dt2, timedelta as _td2
+        meta_dep = dep_date
+        dep_dt2 = None
+        for fmt in ("%Y-%m-%d", "%B %d, %Y", "%b %d, %Y", "%m/%d/%Y"):
+            try:
+                dep_dt2 = _dt2.strptime(meta_dep, fmt)
+                break
+            except Exception:
+                continue
+        for day_d in d.get("days", []):
+            if not day_d.get("date") and dep_dt2 is not None:
+                offset = (day_d.get("day_number", 1) - 1)
+                cal = dep_dt2 + _td2(days=offset)
+                day_d["date"] = cal.strftime("%A, %B ") + str(cal.day)
+                changed = True
+
         if changed:
             try:
                 itinerary_obj = StructuredItinerary.model_validate(d)

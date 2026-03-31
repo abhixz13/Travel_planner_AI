@@ -589,7 +589,8 @@ def compose_itinerary(state: GraphState) -> GraphState:
             for day_d in d.get("days", []):
                 if not day_d.get("date") and dep_dt is not None:
                     offset = (day_d.get("day_number", 1) - 1)
-                    day_d["date"] = (dep_dt + timedelta(days=offset)).strftime("%A, %B %-d")
+                    cal = dep_dt + timedelta(days=offset)
+                    day_d["date"] = cal.strftime("%A, %B ") + str(cal.day)
                     changed = True
 
             # 2. Pad departure_day, return_day, budget_summary if absent
