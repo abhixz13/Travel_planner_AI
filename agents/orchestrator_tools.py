@@ -176,7 +176,8 @@ def search_destinations(hint: str, trip_context: str, excluded: str = "[]") -> s
 
     from agents.destination_discovery_agent import _search_destinations, _batch_extract_destinations
 
-    query = f"{hint} destination for {ctx.get('travel_pack','family')} from {ctx.get('origin','')} {ctx.get('purpose','')}"
+    purpose = ctx.get('trip_purpose') or ctx.get('purpose', '')
+    query = f"{hint} destination for {ctx.get('travel_pack','family')} from {ctx.get('origin','')} {purpose}"
     try:
         raw = _search_destinations(query, ctx, excluded=excluded_list)
         if raw:
