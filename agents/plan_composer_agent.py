@@ -305,7 +305,8 @@ Generate a `departure_day` object with:
 === FULL ACTIVITY DAYS (days field) ===
 Generate {duration} full activity days. For EACH day:
 - day_number: 1 through {duration}
-- date: calendar date (add day_number-1 days to {dep_date}), e.g. "Sunday, October 6"
+- date: calendar date — DEPARTURE DAY is Day 0 ({dep_date}), so Day 1 = one day after departure, Day 2 = two days after, etc.
+  Formula: departure_date + day_number. E.g. if departure is October 5, Day 1 = "Monday, October 6, 2026"
 - theme: catchy day theme
 - day_type: "full_day"
 - morning: null, afternoon: null, evening: null (leave these null — use schedule instead)
