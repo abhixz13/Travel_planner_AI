@@ -75,6 +75,50 @@ def _normalize_value(val: Any) -> Any:
 
 # --- main node ---------------------------------------------------------------
 
+def _handle_rejection(user_msg: str, info: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    When the user rejects a confirmation, identify which field they're correcting
+    and return the field to clear plus a follow-up question.
+    """
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    prompt = f"""The user just rejected a travel plan confirmation. Identify what they want to correct.
+
+Current extracted info: {json.dumps(info, indent=2)}
+User's rejection message: "{user_msg}"
+
+Identify which single field needs to be corrected:
+- "origin": where they're traveling FROM
+- "destination": where they're traveling TO
+- "departure_date": travel start date
+- "return_date": travel end date
+- "trip_purpose": what they want to do
+- "travel_pack": who is traveling (solo/family/couple/friends)
+
+Return JSON only:
+{{
+  "field": "field_name or null if unclear",
+  "response": "Short friendly message acknowledging the correction and asking for the right value"
+}}
+
+Examples:
+- "Not Tracy" when origin="Tracy, California" → {{"field": "origin", "response": "Got it! What city are you departing from?"}}
+- "Actually July not June" when departure is June → {{"field": "departure_date", "response": "No problem! What dates in July work for you?"}}
+- "It's just me, not the whole family" → {{"field": "travel_pack", "response": "Got it! So you're traveling solo?"}}
+
+Return ONLY valid JSON."""
+
+    try:
+        response = llm.invoke(prompt)
+        match = re.search(r'\{.*\}', response.content.strip(), re.DOTALL)
+        if match:
+            result = json.loads(match.group(0))
+            if result.get("response"):
+                return result
+    except Exception as e:
+        logger.debug(f"Rejection detection error: {e}")
+    return {"field": None, "response": "Let me fix that! What would you like to correct?"}
+
+
 def _detect_hotel_refinement(user_msg: str) -> bool:
     """Detect if user is requesting different hotel options."""
     msg_lower = user_msg.lower()
@@ -159,8 +203,16 @@ I'll help you create the perfect trip in minutes. Just tell me where you want to
             add_message(state, AIMessage(content="Perfect! Let me find great options for you."))
             return state
         else:
+            # User is correcting something — figure out which field and clear it
+            correction = _handle_rejection(latest_user, info)
+            field_to_clear = correction.get("field")
+            if field_to_clear and field_to_clear in info:
+                logger.info(f"User rejected field '{field_to_clear}' (value was: {info.get(field_to_clear)}). Clearing it.")
+                info.pop(field_to_clear, None)
+            add_message(state, AIMessage(content=correction.get("response", "Let me fix that! What would you like to correct?")))
             tools["clarification"] = {"status": "incomplete"}
-            logger.debug("Clarification confirmation not detected; marking incomplete.")
+            logger.debug("Clarification confirmation rejected; cleared field and asking for correction.")
+            return state  # Return early — don't fall through to re-extraction
 
     # Build a compact conversation context (last 3 user messages)
     msgs: List[Any] = state.get("messages", [])

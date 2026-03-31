@@ -40,45 +40,50 @@ MAX_RESULTS_PER_SEARCH = 5
 
 # ---------------------------- Web Search Tools ----------------------------------
 
-def _search_destinations(query: str, trip_info: Dict[str, Any]) -> List[Dict[str, str]]:
+def _search_destinations(query: str, trip_info: Dict[str, Any], excluded: Optional[List[str]] = None) -> List[Dict[str, str]]:
     """
     Search for destination options using TAVILY and SERPAPI.
 
     Args:
         query: Search query (e.g., "family-friendly beach towns near Seattle")
         trip_info: Trip details for context filtering
+        excluded: List of destination names already shown to the user
 
     Returns:
         List of destination options with descriptions
     """
-    results = []
+    raw_results = []
 
     # Try TAVILY first
-    tavily_results = _tavily_search(query)
-    results.extend(tavily_results)
+    tavily_raw = _tavily_search(query)
+    raw_results.extend(tavily_raw)
 
     # Supplement with SERPAPI if needed
-    if len(results) < 3:
-        serp_results = _serp_search(query)
-        results.extend(serp_results)
+    if len(raw_results) < 5:
+        serp_raw = _serp_search(query)
+        raw_results.extend(serp_raw)
 
-    # Deduplicate and format
-    seen_names = set()
-    unique_results = []
-    for r in results:
-        name = r.get("name", "").strip()
-        if name and name.lower() not in seen_names:
-            seen_names.add(name.lower())
-            unique_results.append(r)
-            if len(unique_results) >= MAX_RESULTS_PER_SEARCH:
-                break
+    if not raw_results:
+        logger.warning(f"No raw results returned for query: '{query}'")
+        return []
 
-    logger.info(f"Web search for '{query}' returned {len(unique_results)} destinations")
-    return unique_results
+    # Batch extract destination names from all raw results (one LLM call)
+    destinations = _batch_extract_destinations(raw_results, excluded=excluded)
+
+    # Filter out excluded destinations (case-insensitive safety check)
+    if excluded:
+        excluded_lower = {e.lower() for e in excluded}
+        destinations = [d for d in destinations if d.get("name", "").lower() not in excluded_lower]
+
+    # Limit results
+    destinations = destinations[:MAX_RESULTS_PER_SEARCH]
+
+    logger.info(f"Web search for '{query}' returned {len(destinations)} destinations")
+    return destinations
 
 
 def _tavily_search(query: str) -> List[Dict[str, str]]:
-    """Search using TAVILY API."""
+    """Search using TAVILY API. Returns raw results (title + content)."""
     api_key = os.getenv("TAVILY_API_KEY")
     if not api_key:
         logger.debug("TAVILY_API_KEY not set, skipping Tavily search")
@@ -89,7 +94,7 @@ def _tavily_search(query: str) -> List[Dict[str, str]]:
             "https://api.tavily.com/search",
             json={
                 "api_key": api_key,
-                "query": query + " tourist destination travel guide",
+                "query": query,
                 "max_results": 8,
                 "search_depth": "basic"
             },
@@ -101,24 +106,8 @@ def _tavily_search(query: str) -> List[Dict[str, str]]:
             return []
 
         data = response.json()
-        results = data.get("results", [])
-
-        # Extract destination names from results
-        destinations = []
-        for result in results:
-            title = result.get("title", "")
-            snippet = result.get("content", "")
-
-            # Try to extract destination name from title
-            name = _extract_destination_name(title, snippet)
-            if name:
-                destinations.append({
-                    "name": name,
-                    "description": snippet[:200],
-                    "source": "tavily"
-                })
-
-        return destinations
+        raw = data.get("results", [])
+        return [{"title": r.get("title", ""), "snippet": r.get("content", "")[:200], "source": "tavily"} for r in raw]
 
     except Exception as e:
         logger.debug(f"Tavily search error: {e}")
@@ -126,7 +115,7 @@ def _tavily_search(query: str) -> List[Dict[str, str]]:
 
 
 def _serp_search(query: str) -> List[Dict[str, str]]:
-    """Search using SERPAPI."""
+    """Search using SERPAPI. Returns raw results (title + snippet)."""
     api_key = os.getenv("SERPAPI_API_KEY")
     if not api_key:
         logger.debug("SERPAPI_API_KEY not set, skipping SERP search")
@@ -137,7 +126,7 @@ def _serp_search(query: str) -> List[Dict[str, str]]:
             "https://serpapi.com/search",
             params={
                 "engine": "google",
-                "q": query + " travel destination",
+                "q": query,
                 "hl": "en",
                 "gl": "us",
                 "api_key": api_key
@@ -150,56 +139,62 @@ def _serp_search(query: str) -> List[Dict[str, str]]:
             return []
 
         data = response.json()
-        results = data.get("organic_results", [])
-
-        destinations = []
-        for result in results:
-            title = result.get("title", "")
-            snippet = result.get("snippet", "")
-
-            name = _extract_destination_name(title, snippet)
-            if name:
-                destinations.append({
-                    "name": name,
-                    "description": snippet[:200],
-                    "source": "serpapi"
-                })
-
-        return destinations
+        raw = data.get("organic_results", [])
+        return [{"title": r.get("title", ""), "snippet": r.get("snippet", "")[:200], "source": "serpapi"} for r in raw]
 
     except Exception as e:
         logger.debug(f"SERPAPI search error: {e}")
         return []
 
 
-def _extract_destination_name(title: str, snippet: str) -> Optional[str]:
+def _batch_extract_destinations(raw_results: List[Dict[str, str]], excluded: Optional[List[str]] = None) -> List[Dict[str, str]]:
     """
-    Extract destination name from search result.
-    Uses LLM for robust extraction.
+    Extract destination names from a batch of raw search results in a single LLM call.
+    Much more reliable than per-result extraction.
     """
+    if not raw_results:
+        return []
+
     llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
 
-    prompt = f"""Extract the destination name from this search result.
+    formatted = "\n".join([
+        f"{i+1}. Title: {r.get('title', '')}\n   Snippet: {r.get('snippet', '')[:150]}"
+        for i, r in enumerate(raw_results[:10])
+    ])
 
-Title: {title}
-Snippet: {snippet}
+    exclusion_note = ""
+    if excluded:
+        exclusion_note = f"\nIMPORTANT: Do NOT include these already-shown destinations: {', '.join(excluded)}"
 
-Return ONLY the destination name (city, park, region, etc.) or "none" if unclear.
-Examples: "Seattle", "Olympic National Park", "Big Sur", "Napa Valley"
-"""
+    prompt = f"""From these travel search results, extract up to 5 distinct travel destinations (cities, regions, parks, etc.).{exclusion_note}
+
+Search results:
+{formatted}
+
+Return a JSON array of destinations with name and description:
+[{{"name": "Destination Name", "description": "Why it's a good travel option (1-2 sentences)"}}]
+
+Rules:
+- Only include real, specific places (cities, parks, regions, islands)
+- Destination name should be concise (1-4 words, e.g. "Big Sur", "Olympic National Park", "Napa Valley")
+- Skip generic article titles with no specific place
+- Return [] if no clear destinations are found
+
+Return ONLY valid JSON array, no other text."""
 
     try:
         response = llm.invoke(prompt)
-        name = response.content.strip().strip('"\'')
-
-        if name.lower() == "none" or len(name) > 50:
-            return None
-
-        return name
-
+        text = response.content.strip()
+        match = re.search(r'\[.*\]', text, re.DOTALL)
+        if match:
+            destinations = json.loads(match.group(0))
+            valid = [d for d in destinations if d.get("name") and len(d["name"]) <= 60]
+            logger.info(f"Batch extraction returned {len(valid)} destinations from {len(raw_results)} results")
+            return valid
     except Exception as e:
-        logger.debug(f"Destination name extraction error: {e}")
-        return None
+        logger.debug(f"Batch destination extraction error: {e}")
+
+    return []
 
 
 # ---------------------------- Autonomous Agent Logic ----------------------------
@@ -301,8 +296,8 @@ Return ONLY valid JSON.
         return {"action": "unclear", "destination": None, "search_refinement": None}
 
 
-def _build_search_query(state: GraphState, refinement: Optional[str] = None) -> str:
-    """Build search query based on trip info and user refinement."""
+def _build_search_query(state: GraphState, refinement: Optional[str] = None, excluded: Optional[List[str]] = None) -> str:
+    """Build a travel-specific search query based on trip info and optional user refinement."""
     extracted_info = state.get("extracted_info", {}) or {}
 
     origin = extracted_info.get("origin", "")
@@ -311,25 +306,36 @@ def _build_search_query(state: GraphState, refinement: Optional[str] = None) -> 
     pack = extracted_info.get("travel_pack", "")
     hint = extracted_info.get("destination_hint", "")
 
-    # Start with base query
     parts = []
 
+    # Base: refinement or hint drives the search
     if refinement:
         parts.append(refinement)
     elif hint:
         parts.append(hint)
 
+    # Add context
     if purpose:
         parts.append(purpose)
+    if pack and pack not in ("solo", ""):
+        parts.append(f"{pack} travel")
 
-    if pack and pack != "solo":
-        parts.append(pack)
+    # Geographic anchor
+    if origin:
+        if duration:
+            parts.append(f"from {origin} {duration} days trip")
+        else:
+            parts.append(f"from {origin}")
 
-    if origin and duration:
-        parts.append(f"near {origin} for {duration} days")
+    # Always anchor to travel intent
+    parts.append("best travel destinations")
 
-    query = " ".join(parts) if parts else "weekend destinations"
+    # Exclude previously shown destinations from query to get fresh results
+    if excluded:
+        exclusions = " ".join(f"-\"{name}\"" for name in excluded[:4])
+        parts.append(exclusions)
 
+    query = " ".join(parts)
     logger.info(f"Built search query: '{query}'")
     return query
 
@@ -401,11 +407,15 @@ def suggest_destinations(state: GraphState) -> GraphState:
         # Increment cycle
         discovery["cycle_count"] = cycle_count + 1
 
-        # Build search query
-        query = _build_search_query(state, search_refinement)
+        # Get already-shown destinations to avoid repeating them
+        shown = discovery.setdefault("shown_destinations", [])
+        excluded = shown if action == "wants_more" else []
 
-        # Search for destinations
-        search_results = _search_destinations(query, extracted_info)
+        # Build search query (with exclusions when user wants more)
+        query = _build_search_query(state, search_refinement, excluded=excluded if excluded else None)
+
+        # Search for destinations, excluding previously shown ones
+        search_results = _search_destinations(query, extracted_info, excluded=excluded if excluded else None)
 
         if not search_results:
             # Fallback if search fails
@@ -417,7 +427,6 @@ def suggest_destinations(state: GraphState) -> GraphState:
             return state
 
         # Track shown destinations
-        shown = discovery.setdefault("shown_destinations", [])
         new_destinations = [d["name"] for d in search_results]
         shown.extend(new_destinations)
 
