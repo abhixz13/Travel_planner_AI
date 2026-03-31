@@ -519,79 +519,14 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
         except Exception as patch_err:
             logger.warning("Could not patch itinerary_obj accommodation (non-fatal): %s", patch_err)
 
-    # Stage 2 enforcement: ensure departure_day, return_day, budget_summary are present
+    # Stage 2 enforcement: ensure departure_day, return_day, budget_summary, and day dates are present
     if hotel_selected and itinerary_obj.days:
+        from agents._journey_pad import pad_journey_fields
         d = itinerary_obj.model_dump()
-        changed = False
-
-        meta = d.get("metadata", {})
-        nights = meta.get("duration_days", len(d.get("days", [])))
-        hotels = d.get("accommodation_options", [{}])
-        hotel_price = hotels[0].get("price_per_night", 0) if hotels else 0
-        dep_date = meta.get("departure_date", "")
-        ret_date = meta.get("return_date", "")
-
-        if not d.get("departure_day"):
-            d["departure_day"] = {
-                "date": dep_date or "Departure day",
-                "home_to_airport_time": "7:00 AM",
-                "flight_departure": "Check your booking for departure time",
-                "flight_arrival": "Check your booking for arrival time",
-                "flight_duration": "",
-                "hotel_check_in": f"Check-in at {hotels[0].get('name', 'your hotel')} — typically 3:00 PM",
-                "first_dinner": None,
-                "notes": "Allow extra time for check-in and transit from airport.",
-            }
-            changed = True
-
-        if not d.get("return_day"):
-            d["return_day"] = {
-                "date": ret_date or "Return day",
-                "hotel_checkout": "11:00 AM",
-                "last_breakfast": None,
-                "airport_transfer": "Allow ~90 min transfer time to airport",
-                "flight_departure": "Check your booking for return departure time",
-                "flight_arrival": "Check your booking for arrival time",
-                "flight_duration": "",
-                "notes": "Pack the night before for an easy morning checkout.",
-            }
-            changed = True
-
-        if not d.get("budget_summary"):
-            accom_total = hotel_price * nights
-            d["budget_summary"] = {
-                "accommodation_total": accom_total,
-                "activity_cost_estimate": nights * 80,
-                "transport_cost_estimate": 0,
-                "meals_cost_estimate": nights * 120,
-                "grand_total_min": accom_total + nights * 150,
-                "grand_total_max": accom_total + nights * 350,
-                "currency": "USD",
-                "notes": "Estimates only; actual costs depend on choices made.",
-            }
-            changed = True
-
-        # Fill missing day.date values from metadata.departure_date
-        from datetime import datetime as _dt2, timedelta as _td2
-        meta_dep = dep_date
-        dep_dt2 = None
-        for fmt in ("%Y-%m-%d", "%B %d, %Y", "%b %d, %Y", "%m/%d/%Y"):
-            try:
-                dep_dt2 = _dt2.strptime(meta_dep, fmt)
-                break
-            except Exception:
-                continue
-        for day_d in d.get("days", []):
-            if not day_d.get("date") and dep_dt2 is not None:
-                offset = (day_d.get("day_number", 1) - 1)
-                cal = dep_dt2 + _td2(days=offset)
-                day_d["date"] = cal.strftime("%A, %B ") + str(cal.day)
-                changed = True
-
-        if changed:
+        if pad_journey_fields(d):
             try:
                 itinerary_obj = StructuredItinerary.model_validate(d)
-                logger.info("Stage 2: padded departure_day/return_day/budget_summary")
+                logger.info("Stage 2 (orchestrator): padded missing journey fields")
             except Exception as pad_err:
                 logger.warning("Could not pad journey fields (non-fatal): %s", pad_err)
 
