@@ -143,22 +143,7 @@ def analyze_itinerary(itinerary_json: str) -> str:
         days_raw = itinerary.get("days", []) or []
         raw_is_component_format = False
 
-    # Extract flight anchors from transport options
-    for opt in (transport if isinstance(transport, list) else []):
-        if not isinstance(opt, dict):
-            continue
-        dep = opt.get("departure_time") or opt.get("depart_time")
-        if dep:
-            events.append({
-                "day": 1,
-                "time": str(dep),
-                "label": f"Flight departure ({opt.get('mode','flight')})",
-                "duration_min": None,
-                "type": "fixed_anchor",
-                "sort_key": _to_minutes(str(dep))
-            })
-
-    # Extract metadata anchors (checkout)
+    # Extract metadata anchors first (needed for return flight day)
     duration_days = meta.get("duration_days", 0)
     if duration_days:
         events.append({
@@ -169,6 +154,49 @@ def analyze_itinerary(itinerary_json: str) -> str:
             "type": "fixed_anchor",
             "sort_key": _to_minutes("11:00")
         })
+
+    # Extract flight/transit anchors — BOTH outbound (day 1) and return (last day)
+    for opt in (transport if isinstance(transport, list) else []):
+        if not isinstance(opt, dict):
+            continue
+        mode = opt.get("mode", "").lower()
+        is_transit = mode in ("flying", "train")
+
+        # Outbound departure anchor (day 1)
+        dep = opt.get("departure_time") or opt.get("depart_time") or opt.get("outbound_departure")
+        if dep:
+            events.append({
+                "day": 1,
+                "time": str(dep),
+                "label": f"Outbound {mode} departure",
+                "duration_min": None,
+                "type": "fixed_anchor",
+                "sort_key": _to_minutes(str(dep))
+            })
+        elif is_transit:
+            # Assume a mid-morning departure if not specified
+            events.append({
+                "day": 1,
+                "time": "09:00",
+                "label": f"Outbound {mode} departure (assumed)",
+                "duration_min": None,
+                "type": "fixed_anchor",
+                "sort_key": _to_minutes("09:00")
+            })
+
+        # Return departure anchor (last day) — must be BEFORE activities on that day
+        if is_transit and duration_days >= 1:
+            ret = (opt.get("return_departure_time") or opt.get("return_time")
+                   or opt.get("return_flight_time") or opt.get("return_depart_time"))
+            ret_time = str(ret) if ret else "17:00"  # Conservative 5 PM default
+            events.append({
+                "day": duration_days,
+                "time": ret_time,
+                "label": f"Return {mode} departure" + (" (assumed)" if not ret else ""),
+                "duration_min": None,
+                "type": "fixed_anchor",
+                "sort_key": _to_minutes(ret_time)
+            })
 
     # Extract daily activities — handle both formats
     if raw_is_component_format:
@@ -342,6 +370,37 @@ def check_conflicts(proposed_change_json: str, timeline_json: str) -> str:
                         )
                     })
                     safe_alternatives.append(f"Move to after {anchor_end // 60:02d}:{anchor_end % 60:02d} on Day {change_day}")
+
+    # Slot-capacity check: verify activity duration fits within the requested time slot window
+    _slot_windows = {
+        "morning":   (9 * 60,  12 * 60),   # 09:00 - 12:00 (180 min)
+        "afternoon": (12 * 60, 17 * 60),   # 12:00 - 17:00 (300 min)
+        "evening":   (17 * 60, 21 * 60),   # 17:00 - 21:00 (240 min)
+    }
+    slot = change.get("slot", "").lower()
+    if slot in _slot_windows:
+        slot_start, slot_end = _slot_windows[slot]
+        # Use slot_start if activity starts before the slot opens
+        effective_start = max(change_start, slot_start)
+        effective_end = effective_start + change_dur
+        if effective_end > slot_end:
+            overtime = effective_end - slot_end
+            avail = slot_end - slot_start
+            conflicts.append({
+                "type": "slot_capacity",
+                "description": (
+                    f"Activity ({change_dur} min) exceeds the {slot} slot window by {overtime} min "
+                    f"(slot has {avail} min available, {slot_start // 60:02d}:00–{slot_end // 60:02d}:00)"
+                )
+            })
+            safe_alternatives.append(
+                f"Shorten activity to fit within {slot} slot ({avail} min available)"
+            )
+            # Suggest a neighboring slot with more room
+            if slot == "morning":
+                safe_alternatives.append("Move to afternoon slot (12:00–17:00, 300 min available)")
+            elif slot in ("afternoon", "evening"):
+                safe_alternatives.append("Split across two days or choose a shorter alternative")
 
     if not safe_alternatives and not conflicts:
         safe_alternatives = ["Change looks safe to apply"]

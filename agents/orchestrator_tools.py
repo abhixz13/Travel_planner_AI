@@ -20,7 +20,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import ContextVar
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
@@ -422,9 +422,11 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
     }
 
     # If hotel_index >= 0, pick the specific hotel by index from Stage 1 results.
-    # We save this as `_pre_selected_hotel` so we can deterministically override the
-    # accommodation component AFTER LLM generation (prevents LLM from changing the choice).
+    # _pre_selected_hotel: plain dict used to override itinerary_components after generation.
+    # _stage1_selected_option: raw AccommodationOption dict from Stage 1 structured data,
+    #   used to patch itinerary_obj.accommodation_options before rendering + session storage.
     _pre_selected_hotel: Dict[str, Any] = {}
+    _stage1_selected_option: Optional[Dict[str, Any]] = None
     if hotel_selected and session:
         session_itinerary = session.get("itinerary") or {}
         # Use the StructuredItinerary-format data stored by Stage 1
@@ -434,11 +436,13 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
             idx = min(hotel_index, len(accommodation_options) - 1)
             chosen = accommodation_options[idx]
             logger.info("Stage 2: user selected hotel_index=%d → %s", hotel_index, chosen.get("name", "?"))
+            _stage1_selected_option = chosen  # Full AccommodationOption dict for schema patching
             _pre_selected_hotel = {
                 "name": chosen.get("name", ""),
                 "description": chosen.get("description", ""),
-                "price_range": chosen.get("price", chosen.get("price_range", "")),
+                "price_per_night": chosen.get("price_per_night", 0),
                 "features": chosen.get("features", []),
+                "location": chosen.get("location", ""),
                 "alternatives": [],
                 "selected": True,
             }
@@ -494,18 +498,38 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
         d["days"] = []
         itinerary_obj = StructuredItinerary.model_validate(d)
 
+    # Stage 2: patch itinerary_obj so the selected hotel is at accommodation_options[0].
+    # This ensures render_itinerary() and session["itinerary"]["structured"] both reflect
+    # the user's actual hotel choice rather than whatever the LLM happened to put first.
+    if hotel_selected and _stage1_selected_option:
+        try:
+            d = itinerary_obj.model_dump()
+            existing = d.get("accommodation_options") or []
+            # Put the Stage 1 selected option first; fill remaining slots with whatever LLM gave
+            others = [o for o in existing if o.get("name") != _stage1_selected_option.get("name")]
+            merged = [_stage1_selected_option] + others
+            # StructuredItinerary requires exactly 3 accommodation_options
+            while len(merged) < 3:
+                merged.append(_stage1_selected_option)
+            d["accommodation_options"] = merged[:3]
+            itinerary_obj = StructuredItinerary.model_validate(d)
+            logger.info("Stage 2: itinerary_obj.accommodation_options[0] overridden with %s",
+                        _stage1_selected_option.get("name", "?"))
+        except Exception as patch_err:
+            logger.warning("Could not patch itinerary_obj accommodation (non-fatal): %s", patch_err)
+
     # Register components into the state dict
     _register_structured_components(state, itinerary_obj)
 
-    # Stage 2: deterministically override accommodation with the user-chosen hotel.
-    # _register_structured_components always puts LLM's first option as primary;
-    # we must override to guarantee the user's actual selection is preserved.
+    # Stage 2: deterministically override accommodation component in registry too.
+    # _register_structured_components puts itinerary_obj.accommodation_options[0] as primary;
+    # after our patch above that is the selected hotel, but override explicitly for safety.
     if hotel_selected and _pre_selected_hotel:
         state["itinerary_components"]["accommodation"] = {
             **_pre_selected_hotel,
             "component_type": "accommodation",
         }
-        logger.info("Stage 2: accommodation component overridden with user-selected hotel: %s",
+        logger.info("Stage 2: itinerary_components accommodation overridden with: %s",
                     _pre_selected_hotel.get("name", "?"))
 
     components = state["itinerary_components"]
