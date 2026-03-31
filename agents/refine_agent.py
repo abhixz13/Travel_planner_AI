@@ -331,7 +331,11 @@ def check_conflicts(proposed_change_json: str, timeline_json: str) -> str:
         if anchor.get("type") == "fixed_anchor":
             if anchor_day == change_day:
                 label = anchor.get("label", "")
-                if "flight" in label.lower():
+                # Match any transit departure anchor (flying, train, or legacy "flight" labels)
+                is_transit_departure = any(
+                    kw in label.lower() for kw in ("flight", "flying", "train", "depart")
+                )
+                if is_transit_departure:
                     buffer_end = anchor_time_min - 120  # 2-hr buffer
                     if change_end > buffer_end:
                         conflicts.append({

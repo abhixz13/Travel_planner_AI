@@ -233,57 +233,16 @@ Use human judgment when creating recommendations:
 - If purpose mentions accessibility needs: Ensure all options are wheelchair accessible
 - Match recommendations to the travelers' actual capabilities and comfort
 
-**TRANSPORTATION - MANDATORY: PROVIDE AT LEAST 2 OPTIONS:**
-
-**YOU MUST GENERATE AT LEAST 2 TRANSPORT OPTIONS.** Compare flying vs driving (or train if applicable):
-
-For trips > 5 hours driving distance:
-1. **Option 1 (Flying)**: Include flight time, airports, typical cost, pros/cons for THIS travel party
-2. **Option 2 (Driving)**: Include drive time, route, cost estimate, pros/cons for THIS travel party
-3. Set recommended=true on the BETTER option based on trip_purpose and travel party needs
-
-Example for "family with toddler" on 15+ hour drive route:
-```
-transport_options: [
-  {{
-    mode: "flying",
-    recommended: true,
-    duration_minutes: 180,
-    cost_per_person: 450,
-    total_cost_estimate: 900,
-    cost_notes: "for 2 adults, 1 toddler under 3 flies free",
-    pros_cons: "Pros: Much faster (3 hrs vs 30 hrs), toddler can nap on plane, less stressful. Cons: More expensive, need car rental at destination."
-  }},
-  {{
-    mode: "driving",
-    recommended: false,
-    duration_minutes: 1800,
-    total_cost_estimate: 320,
-    cost_notes: "fuel and meals for 2 adults, 1 toddler",
-    pros_cons: "Pros: Cheaper, flexible schedule, own car. Cons: 30 hours is EXTREMELY challenging with toddler, requires 2 overnight stops, many rest breaks, exhausting for parents."
-  }}
-]
-```
-
-**DO NOT generate only 1 transport option. Users need comparison to make informed decisions.**
+**TRANSPORTATION — REQUIRED: AT LEAST 2 OPTIONS:**
+Compare flying vs driving (or train if applicable). For each option include mode, duration_minutes,
+cost_per_person, total_cost_estimate, cost_notes, pros_cons, and set recommended=true on the best
+option for the travel party. Do NOT generate only 1 transport option.
 
 CRITICAL REQUIREMENTS:
-1. **Generate AT LEAST 2 transport options** (mark the recommended one with recommended=true)
+1. Generate AT LEAST 2 transport options (mark the recommended one with recommended=true)
 2. Generate EXACTLY 3 accommodation options with real names and prices
-3. **STOP HERE - DO NOT GENERATE DAILY ACTIVITIES**
-   - Set days = [] (EMPTY ARRAY)
-   - DO NOT create Day 1, Day 2, etc.
-   - DO NOT include morning/afternoon/evening activities
-   - DO NOT include restaurants or time slots
-   - User must choose a hotel BEFORE we plan daily activities
-4. Include 3-5 general pro tips about traveling to this destination (not activity-specific)
-
-**VALIDATION CHECK:**
-Before responding, verify:
-- transport_options array has at least 2 items ✓
-- accommodation_options array has exactly 3 items ✓
-- days array is EMPTY [] ✓
-- If days has any items, DELETE THEM ALL
+3. Set days = [] — DO NOT generate any daily activities; user must choose a hotel first
+4. Include 3-5 general pro tips about this destination
 
 TRIP DETAILS:
 - Origin: {facts.get('origin', 'unspecified')}
