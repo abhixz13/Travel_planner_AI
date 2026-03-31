@@ -9,18 +9,18 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 
-# Load .env explicitly with override to ensure .env values take precedence
+# Load .env if present (optional fallback; Replit secrets take priority)
 env_path = Path(__file__).parent / ".env"
-load_dotenv(dotenv_path=env_path, override=True)
+load_dotenv(dotenv_path=env_path, override=False)
 
-# Validate OPENAI_API_KEY immediately after loading
+# Validate OPENAI_API_KEY — set this via Replit Secrets
 api_key = os.getenv("OPENAI_API_KEY", "")
 if not api_key:
-    raise RuntimeError(
-        f"OPENAI_API_KEY not found in environment after loading .env. "
-        f"Checked: {env_path}\n"
-        f"Current working directory: {os.getcwd()}\n"
-        f"Please ensure .env file exists and contains OPENAI_API_KEY"
+    import sys
+    print(
+        "WARNING: OPENAI_API_KEY is not set. "
+        "Add it as a Replit Secret named OPENAI_API_KEY to enable AI features.",
+        file=sys.stderr
     )
 
 # Diagnostic logging for environment setup
