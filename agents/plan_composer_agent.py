@@ -571,6 +571,82 @@ def compose_itinerary(state: GraphState) -> GraphState:
                     itinerary = StructuredItinerary.model_validate(itinerary_dict)
                     logger.info(f"Reordered hotels: moved '{selected_hotel_name}' to first position")
 
+        # Stage 2 hardening: normalise day dates and pad missing journey fields
+        if hotel_selected and itinerary.days:
+            from datetime import datetime, timedelta
+            d = itinerary.model_dump()
+            changed = False
+
+            # 1. Fill missing day dates from metadata.departure_date
+            meta_dep = (d.get("metadata") or {}).get("departure_date", "")
+            dep_dt = None
+            for fmt in ("%Y-%m-%d", "%B %d, %Y", "%b %d, %Y", "%m/%d/%Y"):
+                try:
+                    dep_dt = datetime.strptime(meta_dep, fmt)
+                    break
+                except Exception:
+                    continue
+            for day_d in d.get("days", []):
+                if not day_d.get("date") and dep_dt is not None:
+                    offset = (day_d.get("day_number", 1) - 1)
+                    day_d["date"] = (dep_dt + timedelta(days=offset)).strftime("%A, %B %-d")
+                    changed = True
+
+            # 2. Pad departure_day, return_day, budget_summary if absent
+            meta = d.get("metadata", {})
+            nights = meta.get("duration_days", len(d.get("days", [])))
+            hotels = d.get("accommodation_options", [{}])
+            hotel_price = hotels[0].get("price_per_night", 0) if hotels else 0
+            dep_date = meta.get("departure_date", "")
+            ret_date = meta.get("return_date", "")
+
+            if not d.get("departure_day"):
+                d["departure_day"] = {
+                    "date": dep_date or "Departure day",
+                    "home_to_airport_time": "7:00 AM",
+                    "flight_departure": "Check your booking for departure time",
+                    "flight_arrival": "Check your booking for arrival time",
+                    "flight_duration": "",
+                    "hotel_check_in": f"Check-in at {hotels[0].get('name', 'your hotel')} — typically 3:00 PM",
+                    "first_dinner": None,
+                    "notes": "Allow extra time for check-in and transit from airport.",
+                }
+                changed = True
+
+            if not d.get("return_day"):
+                d["return_day"] = {
+                    "date": ret_date or "Return day",
+                    "hotel_checkout": "11:00 AM",
+                    "last_breakfast": None,
+                    "airport_transfer": "Allow ~90 min transfer time to airport",
+                    "flight_departure": "Check your booking for return departure time",
+                    "flight_arrival": "Check your booking for arrival time",
+                    "flight_duration": "",
+                    "notes": "Pack the night before for an easy morning checkout.",
+                }
+                changed = True
+
+            if not d.get("budget_summary"):
+                accom_total = hotel_price * nights
+                d["budget_summary"] = {
+                    "accommodation_total": accom_total,
+                    "activity_cost_estimate": nights * 80,
+                    "transport_cost_estimate": 0,
+                    "meals_cost_estimate": nights * 120,
+                    "grand_total_min": accom_total + nights * 150,
+                    "grand_total_max": accom_total + nights * 350,
+                    "currency": "USD",
+                    "notes": "Estimates only; actual costs depend on choices made.",
+                }
+                changed = True
+
+            if changed:
+                try:
+                    itinerary = StructuredItinerary.model_validate(d)
+                    logger.info("compose_itinerary: padded/normalised journey fields")
+                except Exception as pad_err:
+                    logger.warning("compose_itinerary: could not normalise journey fields (non-fatal): %s", pad_err)
+
         # Register all components
         _register_structured_components(state, itinerary)
 
