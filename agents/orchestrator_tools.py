@@ -629,10 +629,25 @@ def refine_itinerary(change_request: str, current_itinerary: str = "") -> str:
                 updated = json.loads(updated)
             except Exception:
                 updated = itinerary_for_refine
-        # Store updated structured form; preserve itinerary_components from original
+        # Rebuild itinerary_components from updated structured itinerary to keep
+        # component registry in sync with refined content
+        updated_components = session_itinerary.get("itinerary_components") or {}
+        try:
+            from agents.plan_composer_agent import _register_structured_components
+            from core.component_schemas import StructuredItinerary as _SI
+            refined_obj = _SI.model_validate(updated)
+            comp_state: Dict[str, Any] = {
+                "itinerary_components": {"metadata": {}, "accommodation": None, "transport": None, "days": {}}
+            }
+            _register_structured_components(comp_state, refined_obj)
+            updated_components = comp_state["itinerary_components"]
+        except Exception as comp_err:
+            logger.warning("Could not rebuild itinerary_components after refinement: %s", comp_err)
+
         session["itinerary"] = {
             **session_itinerary,
             "structured": updated,
+            "itinerary_components": updated_components,
         }
 
     return json.dumps(result, default=str)
