@@ -546,9 +546,9 @@ def compose_itinerary(state: GraphState) -> GraphState:
 
     # Initialize LLM with structured output support
     llm = ChatOpenAI(
-        model="gpt-4o",
-        temperature=0.7,
-        max_tokens=4096,
+        model="gpt-4o-mini",
+        temperature=0.5,
+        max_tokens=3000,
         request_timeout=60
     )
 

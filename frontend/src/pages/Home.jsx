@@ -11,7 +11,7 @@ import {
   Sparkles,
   Loader2
 } from 'lucide-react';
-import { sendChatMessage, refineItinerary } from '../services/travelService';
+import { sendChatMessage } from '../services/travelService';
 
 const Home = ({ onLogout }) => {
   const [messages, setMessages] = useState([]);

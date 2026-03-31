@@ -22,20 +22,6 @@ export const sendChatMessage = async (message, conversationId = null) => {
   }
 };
 
-export const refineItinerary = async (conversationId, action, params = {}) => {
-  try {
-    const response = await api.post('/api/refine', {
-      conversation_id: conversationId,
-      action,
-      ...params,
-    });
-    return response.data;
-  } catch (error) {
-    console.error('Error refining itinerary:', error);
-    throw error;
-  }
-};
-
 export const checkHealth = async () => {
   try {
     const response = await api.get('/health');
@@ -48,6 +34,5 @@ export const checkHealth = async () => {
 
 export default {
   sendChatMessage,
-  refineItinerary,
   checkHealth,
 };

@@ -1,0 +1,542 @@
+# agents/orchestrator_tools.py
+"""
+5 orchestrator tools for the OrchestratorAgent.
+
+Tools communicate with the OrchestratorAgent's session via a ContextVar
+(_session_ctx) set in OrchestratorAgent.chat() — they never carry the session
+in their parameters.
+
+Tools:
+  extract_trip_info      → parse user messages, return structured trip fields
+  search_destinations    → suggest concrete destinations for vague hints
+  run_research           → parallel travel + accommodation + activities research
+  compose_itinerary      → structured itinerary generation (Stage 1 or Stage 2)
+  refine_itinerary       → conflict-aware itinerary modification
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import ContextVar
+from typing import Any, Dict, List
+
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Shared ContextVar — set by OrchestratorAgent.chat() before each turn
+# ---------------------------------------------------------------------------
+
+_session_ctx: ContextVar[Dict[str, Any]] = ContextVar("session", default={})
+
+
+def get_session() -> Dict[str, Any]:
+    return _session_ctx.get()
+
+
+# ---------------------------------------------------------------------------
+# TOOL 1: extract_trip_info
+# ---------------------------------------------------------------------------
+
+
+@tool
+def extract_trip_info(recent_messages: str, existing_info: str = "{}") -> str:
+    """
+    Extract trip details from the user's recent messages.
+
+    recent_messages: last 1-3 user messages concatenated (plain text)
+    existing_info: JSON string of fields already extracted in previous turns
+
+    Returns JSON:
+    {
+      "extracted": {origin, destination, departure_date, return_date,
+                    trip_purpose, travel_pack, num_adults, kids_ages,
+                    duration_days, destination_hint},
+      "status": "complete" | "incomplete",
+      "missing": ["field", ...],
+      "confirmation_card": "markdown string (only when status=complete)"
+    }
+    """
+    try:
+        existing = json.loads(existing_info) if existing_info else {}
+    except Exception:
+        existing = {}
+
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+    prompt = f"""Extract travel planning information from the user's messages.
+
+EXISTING INFO (already extracted):
+{json.dumps(existing, indent=2)}
+
+USER MESSAGES:
+{recent_messages}
+
+Extract or UPDATE these fields (merge with existing, user's latest message takes priority):
+- origin: departure city/location (e.g. "Seattle, WA")
+- destination: specific city/place, or null if vague/unknown
+- destination_hint: vague hint if no specific destination (e.g. "beach somewhere warm")
+- departure_date: departure date string (e.g. "June 15, 2025")
+- return_date: return date string
+- duration_days: number (integer)
+- trip_purpose: what they want to do (e.g. "family vacation with toddler")
+- travel_pack: who is traveling (e.g. "family of 3", "couple", "solo")
+- num_adults: integer number of adults
+- kids_ages: string description of children ages (e.g. "2-year-old toddler")
+
+REQUIRED fields to be "complete": origin, departure_date, return_date, trip_purpose, travel_pack
+(destination OR destination_hint is OK — user may want suggestions)
+
+Return ONLY valid JSON:
+{{
+  "extracted": {{...all fields, null for truly unknown...}},
+  "status": "complete" | "incomplete",
+  "missing": ["list of missing required field names"],
+  "next_question": "single friendly question to ask for the first missing field (only when incomplete)"
+}}"""
+
+    try:
+        resp = llm.invoke(prompt)
+        text = resp.content.strip()
+        match = re.search(r"\{.*\}", text, re.DOTALL)
+        if match:
+            result = json.loads(match.group(0))
+        else:
+            result = {"extracted": existing, "status": "incomplete",
+                      "missing": ["origin"], "next_question": "Where will you be traveling from?"}
+    except Exception as e:
+        logger.error(f"extract_trip_info LLM error: {e}")
+        result = {"extracted": existing, "status": "incomplete",
+                  "missing": ["origin"], "next_question": "Where will you be traveling from?"}
+
+    extracted = result.get("extracted", {})
+
+    # Persist into session
+    session = get_session()
+    if session:
+        session["trip_info"] = {**session.get("trip_info", {}), **{k: v for k, v in extracted.items() if v is not None}}
+
+    # Build confirmation card when complete
+    if result.get("status") == "complete":
+        ex = extracted
+        dest_display = ex.get("destination") or ex.get("destination_hint") or "TBD"
+        card = (
+            "```\n"
+            "╔══════════════════════════════════════════╗\n"
+            "║           ✈  TRIP SUMMARY                ║\n"
+            "╠══════════════════════════════════════════╣\n"
+            f"║  From:        {(ex.get('origin') or 'TBD'):<28}║\n"
+            f"║  To:          {dest_display:<28}║\n"
+            f"║  Departure:   {(ex.get('departure_date') or 'TBD'):<28}║\n"
+            f"║  Return:      {(ex.get('return_date') or 'TBD'):<28}║\n"
+            f"║  Travelers:   {(ex.get('travel_pack') or 'TBD'):<28}║\n"
+            f"║  Purpose:     {(ex.get('trip_purpose') or 'TBD'):<28}║\n"
+            "╚══════════════════════════════════════════╝\n"
+            "```"
+        )
+        result["confirmation_card"] = card
+
+    return json.dumps(result)
+
+
+# ---------------------------------------------------------------------------
+# TOOL 2: search_destinations
+# ---------------------------------------------------------------------------
+
+
+@tool
+def search_destinations(hint: str, trip_context: str, excluded: str = "[]") -> str:
+    """
+    Search for 3-5 concrete destination suggestions that match a vague hint.
+
+    hint: vague destination request (e.g. "beach somewhere warm", "mountains near us")
+    trip_context: JSON string with origin, purpose, travel_pack, dates
+    excluded: JSON array of destination names already shown to avoid repetition
+
+    Returns JSON list of {name, description, why_good_fit}.
+    """
+    try:
+        ctx = json.loads(trip_context) if trip_context else {}
+        excluded_list = json.loads(excluded) if excluded else []
+    except Exception:
+        ctx = {}
+        excluded_list = []
+
+    # Persist excluded list to session
+    session = get_session()
+    if session and excluded_list:
+        shown = session.setdefault("shown_destinations", [])
+        for d in excluded_list:
+            if d not in shown:
+                shown.append(d)
+
+    from agents.destination_discovery_agent import _search_destinations, _batch_extract_destinations
+
+    query = f"{hint} destination for {ctx.get('travel_pack','family')} from {ctx.get('origin','')} {ctx.get('purpose','')}"
+    try:
+        raw = _search_destinations(query, ctx, excluded=excluded_list)
+        if raw:
+            destinations = raw
+        else:
+            destinations = []
+    except Exception as e:
+        logger.error(f"search_destinations error: {e}")
+        destinations = []
+
+    # Fallback: use LLM if search failed
+    if not destinations:
+        llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.5)
+        resp = llm.invoke(
+            f"Suggest 4 specific travel destinations matching: '{hint}' "
+            f"for {ctx.get('travel_pack','family')} from {ctx.get('origin','')}. "
+            f"Exclude: {excluded_list}. "
+            "Return JSON array of {name, description, why_good_fit}."
+        )
+        try:
+            match = re.search(r"\[.*\]", resp.content, re.DOTALL)
+            if match:
+                destinations = json.loads(match.group(0))
+        except Exception:
+            destinations = [{"name": "Popular Destination", "description": hint, "why_good_fit": "Matches your request"}]
+
+    # Track shown destinations
+    if session:
+        shown = session.setdefault("shown_destinations", [])
+        for d in destinations:
+            name = d.get("name", "")
+            if name and name not in shown:
+                shown.append(name)
+
+    return json.dumps(destinations[:5])
+
+
+# ---------------------------------------------------------------------------
+# TOOL 3: run_research
+# ---------------------------------------------------------------------------
+
+
+@tool
+def run_research(
+    origin: str,
+    destination: str,
+    departure_date: str,
+    return_date: str,
+    purpose: str,
+    pack: str,
+    refinement_note: str = "",
+) -> str:
+    """
+    Run travel options, accommodation, and activities research IN PARALLEL.
+
+    Returns JSON:
+    {
+      "travel":        {recommendations: str, sources: list},
+      "accommodation": {recommendations: str, sources: list},
+      "activities":    {recommendations: str, sources: list}
+    }
+
+    refinement_note: optional constraint for accommodation (e.g. "cheaper hotels near beach")
+    """
+    from agents.travel_options_agent import find_travel_options
+    from agents.accommodation_agent import find_accommodation
+    from agents.activities_agent import find_activities
+
+    # Build a minimal GraphState-compatible dict each agent can read
+    def _make_state(refinement: str = "") -> Dict[str, Any]:
+        base = {
+            "messages": [],
+            "extracted_info": {
+                "origin": origin,
+                "destination": destination,
+                "departure_date": departure_date,
+                "return_date": return_date,
+                "trip_purpose": purpose,
+                "travel_pack": pack,
+                "num_adults": 2,
+                "kids_ages": "",
+                "destination_hint": "",
+                "duration_days": _calc_duration(departure_date, return_date),
+            },
+            "current_plan": {},
+            "tool_results": {},
+            "ui_flags": {},
+            "refinement_criteria": {},
+            "itinerary_components": {
+                "metadata": {}, "accommodation": None, "transport": None, "days": {}
+            },
+            "conversation_context": {},
+        }
+        if refinement:
+            base["refinement_criteria"]["accommodation"] = {"user_request": refinement}
+        return base
+
+    def _calc_duration(dep: str, ret: str) -> int:
+        try:
+            from datetime import datetime
+            for fmt in ("%B %d, %Y", "%Y-%m-%d", "%b %d, %Y", "%m/%d/%Y"):
+                try:
+                    d1 = datetime.strptime(dep.strip(), fmt)
+                    d2 = datetime.strptime(ret.strip(), fmt)
+                    return max(1, (d2 - d1).days)
+                except ValueError:
+                    pass
+        except Exception:
+            pass
+        return 3  # safe default
+
+    results: Dict[str, Any] = {}
+
+    def _run_travel():
+        s = _make_state()
+        r = find_travel_options(s)
+        return "travel", r or s.get("tool_results", {}).get("travel") or {"recommendations": "", "sources": []}
+
+    def _run_accommodation():
+        s = _make_state(refinement_note)
+        r = find_accommodation(s)
+        return "accommodation", r or s.get("tool_results", {}).get("stays") or {"recommendations": "", "sources": []}
+
+    def _run_activities():
+        s = _make_state()
+        r = find_activities(s)
+        return "activities", r or s.get("tool_results", {}).get("activities") or {"recommendations": "", "sources": []}
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        futures = {
+            executor.submit(_run_travel): "travel",
+            executor.submit(_run_accommodation): "accommodation",
+            executor.submit(_run_activities): "activities",
+        }
+        for future in as_completed(futures):
+            try:
+                key, val = future.result()
+                # Normalise: accommodation agent returns {"stays": {...}} or {"travel": {...}}
+                if isinstance(val, dict):
+                    if key == "accommodation" and "stays" in val:
+                        val = val["stays"]
+                    elif key == "travel" and "travel" in val:
+                        val = val["travel"]
+                    elif key == "activities" and "activities" in val:
+                        val = val["activities"]
+                results[key] = val if isinstance(val, dict) else {"recommendations": str(val), "sources": []}
+            except Exception as e:
+                key = futures[future]
+                logger.error(f"run_research parallel error for {key}: {e}", exc_info=True)
+                results[key] = {"recommendations": f"Research failed: {e}", "sources": []}
+
+    # Fill missing keys
+    for k in ("travel", "accommodation", "activities"):
+        results.setdefault(k, {"recommendations": "", "sources": []})
+
+    # Persist into session
+    session = get_session()
+    if session:
+        session["research"] = results
+
+    return json.dumps(results)
+
+
+# ---------------------------------------------------------------------------
+# TOOL 4: compose_itinerary
+# ---------------------------------------------------------------------------
+
+
+@tool
+def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> str:
+    """
+    Generate a structured itinerary.
+
+    hotel_index = -1 → Stage 1: transport options + 3 hotel choices (no daily activities).
+    hotel_index 0/1/2 → Stage 2: full day-by-day itinerary using the selected hotel.
+
+    trip_info: JSON with origin, destination, departure_date, return_date, purpose, pack, duration_days
+    research:  JSON from run_research: {travel, accommodation, activities}
+
+    Returns JSON:
+    {
+      "itinerary_components": {...},
+      "display_message": "markdown string to show the user"
+    }
+    """
+    from agents.plan_composer_agent import (
+        _build_structured_prompt,
+        _generate_with_retries,
+        _register_structured_components,
+        _gather_trip_facts,
+    )
+    from core.itinerary_renderer import render_itinerary
+    from core.component_schemas import StructuredItinerary
+
+    try:
+        trip = json.loads(trip_info) if isinstance(trip_info, str) else trip_info
+        res = json.loads(research) if isinstance(research, str) else research
+    except Exception as e:
+        return json.dumps({"error": f"Invalid JSON input: {e}", "display_message": "Error reading trip info."})
+
+    session = get_session()
+    hotel_selected = hotel_index >= 0
+
+    # Build a GraphState-compatible dict for _gather_trip_facts and _build_structured_prompt
+    state: Dict[str, Any] = {
+        "messages": [],
+        "extracted_info": {
+            "origin": trip.get("origin", ""),
+            "destination": trip.get("destination", ""),
+            "destination_hint": trip.get("destination_hint", ""),
+            "departure_date": trip.get("departure_date", ""),
+            "return_date": trip.get("return_date", ""),
+            "trip_purpose": trip.get("purpose", trip.get("trip_purpose", "")),
+            "travel_pack": trip.get("pack", trip.get("travel_pack", "")),
+            "duration_days": trip.get("duration_days", 3),
+        },
+        "current_plan": {
+            "summary": {
+                "origin": trip.get("origin", ""),
+                "destination": trip.get("destination", ""),
+                "duration_days": trip.get("duration_days", 3),
+                "purpose": trip.get("purpose", trip.get("trip_purpose", "")),
+                "pack": trip.get("pack", trip.get("travel_pack", "")),
+                "dates": {
+                    "departure": trip.get("departure_date", ""),
+                    "return": trip.get("return_date", ""),
+                },
+            },
+            "travel": res.get("travel"),
+            "stays": res.get("accommodation"),
+            "activities": res.get("activities"),
+        },
+        "itinerary_components": {
+            "metadata": {},
+            "accommodation": None,
+            "transport": None,
+            "days": {},
+        },
+        "ui_flags": {},
+        "tool_results": {},
+        "refinement_criteria": {},
+        "conversation_context": {},
+    }
+
+    # If hotel_index >= 0, populate selected hotel for the composer
+    if hotel_selected and session:
+        session_itinerary = session.get("itinerary") or {}
+        components = session_itinerary.get("itinerary_components") or {}
+        accommodation = components.get("accommodation")
+        if accommodation:
+            state["itinerary_components"]["accommodation"] = {**accommodation, "selected": True}
+
+    try:
+        facts, travel_r, stays_r, acts_r = _gather_trip_facts(state)
+    except Exception as e:
+        logger.error(f"compose_itinerary _gather_trip_facts error: {e}")
+        return json.dumps({"error": str(e), "display_message": "Error gathering trip facts."})
+
+    full_research = {
+        "trip": facts,
+        "travel": travel_r,
+        "stays": stays_r,
+        "activities": acts_r,
+    }
+
+    prompt = _build_structured_prompt(facts, full_research, hotel_selected=hotel_selected)
+
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.5, max_tokens=3000)
+
+    try:
+        itinerary_obj: StructuredItinerary = _generate_with_retries(llm, prompt, max_retries=2)
+    except Exception as e:
+        logger.error(f"compose_itinerary generation error: {e}", exc_info=True)
+        return json.dumps({"error": str(e), "display_message": "Failed to generate itinerary. Please try again."})
+
+    # Safety: force days empty in Stage 1
+    if not hotel_selected and itinerary_obj.days:
+        logger.warning(f"LLM generated {len(itinerary_obj.days)} days in Stage 1 — clearing.")
+        d = itinerary_obj.model_dump()
+        d["days"] = []
+        itinerary_obj = StructuredItinerary.model_validate(d)
+
+    # Register components into the state dict
+    _register_structured_components(state, itinerary_obj)
+
+    components = state["itinerary_components"]
+
+    # Render markdown
+    try:
+        display_message = render_itinerary(itinerary_obj)
+    except Exception as e:
+        logger.error(f"render_itinerary error: {e}")
+        display_message = "Your itinerary has been generated. Please continue the conversation for details."
+
+    result = {
+        "itinerary_components": components,
+        "display_message": display_message,
+    }
+
+    # Persist into session
+    if session is not None:
+        session["itinerary"] = {"itinerary_components": components}
+
+    return json.dumps(result, default=str)
+
+
+# ---------------------------------------------------------------------------
+# TOOL 5: refine_itinerary
+# ---------------------------------------------------------------------------
+
+
+@tool
+def refine_itinerary(change_request: str) -> str:
+    """
+    Intelligently apply a modification to the current itinerary.
+
+    Reads the current itinerary from session context (no need to pass it).
+    Detects schedule conflicts BEFORE applying changes. If a conflict is found,
+    returns options for the user to choose from rather than applying blindly.
+
+    change_request: user's natural-language modification request
+
+    Returns JSON:
+    {
+      "status": "applied" | "conflict_detected" | "needs_search",
+      "updated_itinerary": dict | null,
+      "summary": "what changed or what the conflict is",
+      "conflict": "description (only when conflict_detected)",
+      "options": ["option A", "option B"] (only when conflict_detected)
+    }
+    """
+    from agents.refine_agent import run_refine_agent
+
+    session = get_session()
+    if not session:
+        return json.dumps({
+            "status": "applied",
+            "updated_itinerary": None,
+            "summary": "No active session found."
+        })
+
+    current_itinerary = session.get("itinerary") or {}
+    if not current_itinerary:
+        return json.dumps({
+            "status": "applied",
+            "updated_itinerary": None,
+            "summary": "No itinerary found in session to refine."
+        })
+
+    result = run_refine_agent(current_itinerary, change_request)
+
+    # Persist updated itinerary if applied
+    if result.get("status") == "applied" and result.get("updated_itinerary"):
+        updated = result["updated_itinerary"]
+        # Ensure it's a dict
+        if isinstance(updated, str):
+            try:
+                updated = json.loads(updated)
+            except Exception:
+                updated = current_itinerary
+        session["itinerary"] = updated
+
+    return json.dumps(result, default=str)
