@@ -421,19 +421,20 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
         "conversation_context": {},
     }
 
-    # If hotel_index >= 0, pick the specific hotel by index from Stage 1 results
+    # If hotel_index >= 0, pick the specific hotel by index from Stage 1 results.
+    # We save this as `_pre_selected_hotel` so we can deterministically override the
+    # accommodation component AFTER LLM generation (prevents LLM from changing the choice).
+    _pre_selected_hotel: Dict[str, Any] = {}
     if hotel_selected and session:
         session_itinerary = session.get("itinerary") or {}
         # Use the StructuredItinerary-format data stored by Stage 1
         structured = session_itinerary.get("structured") or {}
         accommodation_options = structured.get("accommodation_options") or []
         if accommodation_options:
-            # hotel_index is 0-based; pick from the list of all 3 options
             idx = min(hotel_index, len(accommodation_options) - 1)
             chosen = accommodation_options[idx]
             logger.info("Stage 2: user selected hotel_index=%d → %s", hotel_index, chosen.get("name", "?"))
-            # Build a clean accommodation dict for the state
-            state["itinerary_components"]["accommodation"] = {
+            _pre_selected_hotel = {
                 "name": chosen.get("name", ""),
                 "description": chosen.get("description", ""),
                 "price_range": chosen.get("price", chosen.get("price_range", "")),
@@ -442,15 +443,15 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
                 "selected": True,
             }
         else:
-            # Fallback: use component registry format
+            # Fallback: component registry format
             components = session_itinerary.get("itinerary_components") or {}
             accommodation = components.get("accommodation") or {}
             all_options = [accommodation] + (accommodation.get("alternatives") or [])
             idx = min(hotel_index, len(all_options) - 1)
             chosen = all_options[idx]
             clean = {k: v for k, v in chosen.items()
-                     if k not in ("alternatives", "component_id", "component_type", "registered_at")}
-            state["itinerary_components"]["accommodation"] = {**clean, "selected": True, "alternatives": []}
+                     if k not in ("alternatives", "selected", "component_id", "component_type", "registered_at")}
+            _pre_selected_hotel = {**clean, "selected": True, "alternatives": []}
 
     try:
         facts, travel_r, stays_r, acts_r = _gather_trip_facts(state)
@@ -464,6 +465,17 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
         "stays": stays_r,
         "activities": acts_r,
     }
+
+    # For Stage 2, inject selected hotel hint into research so LLM knows which hotel to use
+    if hotel_selected and _pre_selected_hotel:
+        full_research["SELECTED_HOTEL"] = (
+            f"The user has ALREADY chosen their hotel. "
+            f"Use ONLY this hotel as the primary accommodation: "
+            f"{_pre_selected_hotel.get('name')} — "
+            f"{_pre_selected_hotel.get('description', '')}. "
+            f"Price: {_pre_selected_hotel.get('price_range', '')}. "
+            f"Do NOT suggest alternative hotels; set accommodation_options to contain just this one."
+        )
 
     prompt = _build_structured_prompt(facts, full_research, hotel_selected=hotel_selected)
 
@@ -484,6 +496,17 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
 
     # Register components into the state dict
     _register_structured_components(state, itinerary_obj)
+
+    # Stage 2: deterministically override accommodation with the user-chosen hotel.
+    # _register_structured_components always puts LLM's first option as primary;
+    # we must override to guarantee the user's actual selection is preserved.
+    if hotel_selected and _pre_selected_hotel:
+        state["itinerary_components"]["accommodation"] = {
+            **_pre_selected_hotel,
+            "component_type": "accommodation",
+        }
+        logger.info("Stage 2: accommodation component overridden with user-selected hotel: %s",
+                    _pre_selected_hotel.get("name", "?"))
 
     components = state["itinerary_components"]
 
