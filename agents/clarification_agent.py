@@ -167,6 +167,13 @@ I'll help you create the perfect trip in minutes. Just tell me where you want to
     tools = state.setdefault("tool_results", {})
     clar = tools.get("clarification", {}) or {}
 
+    # Fast path: if full itinerary already exists, skip re-extraction.
+    # The user is modifying the itinerary, not providing new trip details.
+    components = state.get("itinerary_components", {}) or {}
+    if clar.get("status") == "complete" and isinstance(components, dict) and components.get("days"):
+        logger.info("Full itinerary exists — skipping re-extraction for modification request.")
+        return state
+
     # Check if this is a hotel refinement request
     if _detect_hotel_refinement(latest_user):
         # Set refinement criteria (datetime already imported at module level)

@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Dict, Any, Optional, Tuple
 import logging
 import re
+import json
 from core.state import GraphState, add_message
 from core.component_registry import (
     get_component, find_component, update_component,
@@ -215,12 +216,77 @@ def handle_hotel_refinement_request(state: GraphState, user_message: str) -> Gra
     return state
 
 
+def _handle_itinerary_modification(state: GraphState, user_msg: str) -> bool:
+    """
+    Use LLM to apply itinerary modifications (time changes, activity swaps, etc.).
+    Returns True if modification was applied successfully.
+    """
+    components = state.get("itinerary_components", {})
+    days = components.get("days")
+
+    if not days:
+        add_message(state, AIMessage(content="I don't have an itinerary to modify yet. Let me help you create one first."))
+        return False
+
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+    itinerary_json = json.dumps(days, indent=2, default=str)
+
+    prompt = f"""You are modifying a travel itinerary based on the user's request.
+
+Current itinerary (JSON):
+{itinerary_json}
+
+User's modification request: "{user_msg}"
+
+Apply the requested changes and return the COMPLETE modified itinerary as JSON.
+
+RULES:
+1. Keep ALL unaffected activities exactly the same — do not remove, rename, or reorder them
+2. When shifting a start time, adjust subsequent activities in the same day to maintain gaps/flow
+3. Preserve the exact same JSON structure and all keys
+4. Only change what the user specifically asked for
+
+Return a JSON object with two keys:
+{{
+  "modified_days": {{ ... the complete modified itinerary with same structure as input ... }},
+  "summary": "Brief description of what was changed"
+}}
+
+Return ONLY valid JSON."""
+
+    try:
+        response = llm.invoke(prompt)
+        text = response.content.strip()
+        match = re.search(r'\{.*\}', text, re.DOTALL)
+        if match:
+            result = json.loads(match.group(0))
+            modified_days = result.get("modified_days")
+            summary = result.get("summary", "Updated the itinerary.")
+
+            if modified_days and isinstance(modified_days, dict):
+                original_day_keys = set(days.keys()) if isinstance(days, dict) else set()
+                modified_day_keys = set(modified_days.keys())
+                if original_day_keys and modified_day_keys != original_day_keys:
+                    logger.warning(f"Modified days keys {modified_day_keys} don't match original {original_day_keys}, rejecting")
+                else:
+                    components["days"] = modified_days
+                    add_message(state, AIMessage(content=f"Done! {summary}\n\nLet me know if you'd like any other changes."))
+                    logger.info(f"Itinerary modification applied: {summary}")
+                    return True
+            else:
+                logger.warning("LLM returned invalid modified_days structure")
+    except Exception as e:
+        logger.error(f"Itinerary modification error: {e}", exc_info=True)
+
+    add_message(state, AIMessage(content="I had trouble applying that change. Could you be more specific about what you'd like to modify?"))
+    return False
+
+
 def refine_itinerary(state: GraphState) -> GraphState:
     """
-    Main refinement agent - handles user selections and modifications.
-
-    Simplified: Only handles direct hotel selection here.
-    Hotel refinement requests are detected by LLM router and routed to "plan".
+    Main refinement agent - handles user selections and itinerary modifications.
+    Supports: hotel selection, activity time changes, activity swaps, and general modifications.
     """
     user_msg = last_user_message(state)
     if not user_msg:
@@ -243,7 +309,6 @@ def refine_itinerary(state: GraphState) -> GraphState:
             response = f"Perfect! I've selected **{hotel_name}**. Confirming your selection..."
             add_message(state, AIMessage(content=response))
 
-            # Mark that hotel is selected AND confirmed - triggers activities research
             ui_flags = state.setdefault("ui_flags", {})
             ui_flags["hotel_selected"] = True
             ui_flags["hotel_confirmed"] = True
@@ -251,9 +316,12 @@ def refine_itinerary(state: GraphState) -> GraphState:
         else:
             add_message(state, AIMessage(content="Sorry, I couldn't find that hotel option. Could you specify hotel 1, 2, or 3?"))
     else:
-        # No hotel selection detected - LLM router should handle other cases
-        logger.debug("No simple hotel selection detected. LLM router should have handled this.")
-        add_message(state, AIMessage(content="I'm not sure what you'd like to adjust. Could you clarify?"))
+        # Check if we have a full itinerary to modify
+        components = state.get("itinerary_components", {})
+        if isinstance(components, dict) and components.get("days"):
+            _handle_itinerary_modification(state, user_msg)
+        else:
+            add_message(state, AIMessage(content="I'm not sure what you'd like to adjust. Could you clarify?"))
 
     return state
 
