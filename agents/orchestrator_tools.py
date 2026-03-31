@@ -421,13 +421,36 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
         "conversation_context": {},
     }
 
-    # If hotel_index >= 0, populate selected hotel for the composer
+    # If hotel_index >= 0, pick the specific hotel by index from Stage 1 results
     if hotel_selected and session:
         session_itinerary = session.get("itinerary") or {}
-        components = session_itinerary.get("itinerary_components") or {}
-        accommodation = components.get("accommodation")
-        if accommodation:
-            state["itinerary_components"]["accommodation"] = {**accommodation, "selected": True}
+        # Use the StructuredItinerary-format data stored by Stage 1
+        structured = session_itinerary.get("structured") or {}
+        accommodation_options = structured.get("accommodation_options") or []
+        if accommodation_options:
+            # hotel_index is 0-based; pick from the list of all 3 options
+            idx = min(hotel_index, len(accommodation_options) - 1)
+            chosen = accommodation_options[idx]
+            logger.info("Stage 2: user selected hotel_index=%d → %s", hotel_index, chosen.get("name", "?"))
+            # Build a clean accommodation dict for the state
+            state["itinerary_components"]["accommodation"] = {
+                "name": chosen.get("name", ""),
+                "description": chosen.get("description", ""),
+                "price_range": chosen.get("price", chosen.get("price_range", "")),
+                "features": chosen.get("features", []),
+                "alternatives": [],
+                "selected": True,
+            }
+        else:
+            # Fallback: use component registry format
+            components = session_itinerary.get("itinerary_components") or {}
+            accommodation = components.get("accommodation") or {}
+            all_options = [accommodation] + (accommodation.get("alternatives") or [])
+            idx = min(hotel_index, len(all_options) - 1)
+            chosen = all_options[idx]
+            clean = {k: v for k, v in chosen.items()
+                     if k not in ("alternatives", "component_id", "component_type", "registered_at")}
+            state["itinerary_components"]["accommodation"] = {**clean, "selected": True, "alternatives": []}
 
     try:
         facts, travel_r, stays_r, acts_r = _gather_trip_facts(state)
@@ -476,9 +499,13 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
         "display_message": display_message,
     }
 
-    # Persist into session
+    # Persist into session — store BOTH component registry AND structured form
     if session is not None:
-        session["itinerary"] = {"itinerary_components": components}
+        session["itinerary"] = {
+            "itinerary_components": components,
+            # StructuredItinerary dict — used by RefineAgent for conflict analysis
+            "structured": itinerary_obj.model_dump(),
+        }
 
     return json.dumps(result, default=str)
 
@@ -518,25 +545,32 @@ def refine_itinerary(change_request: str) -> str:
             "summary": "No active session found."
         })
 
-    current_itinerary = session.get("itinerary") or {}
-    if not current_itinerary:
+    session_itinerary = session.get("itinerary") or {}
+    if not session_itinerary:
         return json.dumps({
             "status": "applied",
             "updated_itinerary": None,
             "summary": "No itinerary found in session to refine."
         })
 
-    result = run_refine_agent(current_itinerary, change_request)
+    # Prefer the StructuredItinerary format (has transport_options, days lists)
+    # which is what RefineAgent's analyze_itinerary tool can parse correctly
+    itinerary_for_refine = session_itinerary.get("structured") or session_itinerary
+
+    result = run_refine_agent(itinerary_for_refine, change_request)
 
     # Persist updated itinerary if applied
     if result.get("status") == "applied" and result.get("updated_itinerary"):
         updated = result["updated_itinerary"]
-        # Ensure it's a dict
         if isinstance(updated, str):
             try:
                 updated = json.loads(updated)
             except Exception:
-                updated = current_itinerary
-        session["itinerary"] = updated
+                updated = itinerary_for_refine
+        # Store updated structured form; preserve itinerary_components from original
+        session["itinerary"] = {
+            **session_itinerary,
+            "structured": updated,
+        }
 
     return json.dumps(result, default=str)

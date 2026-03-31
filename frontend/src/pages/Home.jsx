@@ -5,13 +5,55 @@ import {
   Send, 
   Plane, 
   MapPin, 
-  Calendar,
-  Hotel,
-  Activity,
   Sparkles,
   Loader2
 } from 'lucide-react';
 import { sendChatMessage } from '../services/travelService';
+
+/**
+ * Detect if an AI message is asking the user to pick a hotel.
+ * Returns true when the message contains hotel listing + a "which hotel?" prompt.
+ */
+function detectHotelSelection(text) {
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  return (
+    (lower.includes('hotel 1') || lower.includes('option 1') || lower.includes('**1.') || lower.includes('option 1:')) &&
+    (lower.includes('hotel 2') || lower.includes('option 2') || lower.includes('**2.') || lower.includes('option 2:')) &&
+    (lower.includes('which hotel') || lower.includes('which option') || lower.includes('(1, 2, or 3)') || lower.includes('choose a hotel'))
+  );
+}
+
+/**
+ * Extract conflict resolution options from an AI message.
+ * Returns array of option strings, or empty array.
+ */
+function extractConflictOptions(text) {
+  if (!text) return [];
+  if (!text.toLowerCase().includes('conflict') && !text.toLowerCase().includes('option')) return [];
+
+  const options = [];
+  // Match patterns like: "A) ...", "B) ...", "Option A: ...", "1. ...", "- Option A: ..."
+  const patterns = [
+    /[Oo]ption\s+[A-C][):]\s*(.+?)(?=\n|[Oo]ption\s+[A-C]|$)/gs,
+    /^[A-C][):]\s*(.+?)$/gm,
+  ];
+
+  for (const pattern of patterns) {
+    const matches = [...text.matchAll(pattern)];
+    if (matches.length >= 2) {
+      for (const match of matches) {
+        const opt = match[1].trim().replace(/\*\*/g, '').slice(0, 100);
+        if (opt && !options.includes(opt)) {
+          options.push(opt);
+        }
+      }
+      break;
+    }
+  }
+
+  return options.slice(0, 3);
+}
 
 const Home = ({ onLogout }) => {
   const [messages, setMessages] = useState([]);
@@ -39,19 +81,18 @@ const Home = ({ onLogout }) => {
     setMessages([
       {
         role: 'assistant',
-        content: "Hello! I'm your AI travel assistant. 🌍 Tell me where you'd like to go, when, and what you're interested in, and I'll help you plan the perfect trip!",
+        content: "Hello! I'm your AI travel assistant. Tell me where you'd like to go, when, and what you're interested in, and I'll help you plan the perfect trip!",
         timestamp: new Date(),
       },
     ]);
   }, []);
 
-  const handleSendMessage = async (e) => {
-    e.preventDefault();
-    if (!inputMessage.trim() || isLoading) return;
+  const sendMessage = async (text) => {
+    if (!text.trim() || isLoading) return;
 
     const userMessage = {
       role: 'user',
-      content: inputMessage,
+      content: text,
       timestamp: new Date(),
     };
 
@@ -61,7 +102,7 @@ const Home = ({ onLogout }) => {
     setError(null);
 
     try {
-      const response = await sendChatMessage(inputMessage, conversationId);
+      const response = await sendChatMessage(text, conversationId);
       
       if (response.conversation_id) {
         setConversationId(response.conversation_id);
@@ -91,6 +132,22 @@ const Home = ({ onLogout }) => {
       setIsLoading(false);
     }
   };
+
+  const handleSendMessage = async (e) => {
+    e.preventDefault();
+    await sendMessage(inputMessage);
+  };
+
+  const handleQuickReply = async (text) => {
+    await sendMessage(text);
+  };
+
+  // Determine quick-action chips for the last AI message
+  const lastAiMessage = [...messages].reverse().find(m => m.role === 'assistant');
+  const lastAiContent = lastAiMessage?.content || '';
+  const showHotelButtons = !isLoading && detectHotelSelection(lastAiContent);
+  const conflictOptions = !isLoading ? extractConflictOptions(lastAiContent) : [];
+  const showConflictOptions = conflictOptions.length >= 2;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50">
@@ -175,6 +232,49 @@ const Home = ({ onLogout }) => {
                     </motion.div>
                   )}
 
+                  {/* Hotel selection quick-reply buttons */}
+                  {showHotelButtons && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="flex gap-2 flex-wrap"
+                      data-testid="hotel-selection-buttons"
+                    >
+                      {[1, 2, 3].map((num) => (
+                        <button
+                          key={num}
+                          onClick={() => handleQuickReply(`I'll go with option ${num}`)}
+                          className="px-4 py-2 bg-indigo-100 text-indigo-700 rounded-xl text-sm font-medium hover:bg-indigo-200 transition-colors border border-indigo-200"
+                          data-testid={`hotel-option-${num}`}
+                        >
+                          Hotel {num}
+                        </button>
+                      ))}
+                    </motion.div>
+                  )}
+
+                  {/* Conflict resolution option buttons */}
+                  {showConflictOptions && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="flex flex-col gap-2"
+                      data-testid="conflict-options"
+                    >
+                      <p className="text-xs text-gray-500 font-medium">Choose a resolution:</p>
+                      {conflictOptions.map((opt, i) => (
+                        <button
+                          key={i}
+                          onClick={() => handleQuickReply(opt)}
+                          className="text-left px-4 py-2 bg-amber-50 text-amber-800 rounded-xl text-sm hover:bg-amber-100 transition-colors border border-amber-200"
+                          data-testid={`conflict-option-${i}`}
+                        >
+                          {String.fromCharCode(65 + i)}) {opt}
+                        </button>
+                      ))}
+                    </motion.div>
+                  )}
+
                   <div ref={messagesEndRef} />
                 </div>
 
@@ -235,7 +335,7 @@ const Home = ({ onLogout }) => {
                         <div>
                           <p className="text-sm font-semibold text-gray-800">Destination</p>
                           <p className="text-lg font-bold text-blue-600">
-                            {itinerary.destination || 'Custom Trip'}
+                            {itinerary.destination || itinerary?.itinerary_components?.metadata?.destination || 'Custom Trip'}
                           </p>
                         </div>
                       </div>

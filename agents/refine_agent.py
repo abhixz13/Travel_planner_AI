@@ -113,9 +113,26 @@ def analyze_itinerary(itinerary_json: str) -> str:
         except Exception:
             return 0
 
-    # Extract flight anchors from transport_options
-    transport = itinerary.get("transport_options", []) or []
-    for opt in transport:
+    # Support itinerary_components wrapper format
+    if "itinerary_components" in itinerary and "transport_options" not in itinerary:
+        components = itinerary["itinerary_components"]
+        # Transport
+        transport_opt = components.get("transport") or {}
+        transport = [transport_opt] if isinstance(transport_opt, dict) and transport_opt else []
+        # Metadata
+        meta = components.get("metadata") or {}
+        # Days — component registry format: {"day1": {"morning_slot": {...}}}
+        days_raw = components.get("days") or {}
+        raw_is_component_format = True
+    else:
+        # StructuredItinerary format: transport_options (list), days (list)
+        transport = itinerary.get("transport_options", []) or []
+        meta = itinerary.get("metadata", {}) or {}
+        days_raw = itinerary.get("days", []) or []
+        raw_is_component_format = False
+
+    # Extract flight anchors from transport options
+    for opt in (transport if isinstance(transport, list) else []):
         if not isinstance(opt, dict):
             continue
         dep = opt.get("departure_time") or opt.get("depart_time")
@@ -129,8 +146,7 @@ def analyze_itinerary(itinerary_json: str) -> str:
                 "sort_key": _to_minutes(str(dep))
             })
 
-    # Extract metadata anchors (check-in, checkout)
-    meta = itinerary.get("metadata", {}) or {}
+    # Extract metadata anchors (checkout)
     duration_days = meta.get("duration_days", 0)
     if duration_days:
         events.append({
@@ -142,38 +158,64 @@ def analyze_itinerary(itinerary_json: str) -> str:
             "sort_key": _to_minutes("11:00")
         })
 
-    # Extract daily activities
-    days_raw = itinerary.get("days", []) or []
-    # Support both list and dict-of-days
-    if isinstance(days_raw, dict):
-        days_raw = list(days_raw.values())
-
-    for day_obj in days_raw:
-        if not isinstance(day_obj, dict):
-            continue
-        day_num = day_obj.get("day_number", day_obj.get("day", 1))
-
-        for slot_key in ("morning", "afternoon", "evening"):
-            slot = day_obj.get(slot_key) or {}
-            if not isinstance(slot, dict):
+    # Extract daily activities — handle both formats
+    if raw_is_component_format:
+        # days_raw is dict: {"day1": {"morning_slot": {...}}, "day2": {...}}
+        for day_key, day_data in (days_raw.items() if isinstance(days_raw, dict) else []):
+            try:
+                day_num = int(re.search(r"\d+", day_key).group())
+            except Exception:
+                day_num = 1
+            if not isinstance(day_data, dict):
                 continue
-            act = slot.get("activity") or slot.get("restaurant") or {}
-            if not isinstance(act, dict) or not act:
+            for slot_name in ("morning", "afternoon", "evening"):
+                slot_key_name = f"{slot_name}_slot"
+                act = day_data.get(slot_key_name) or {}
+                if not isinstance(act, dict) or not act:
+                    continue
+                time_start = act.get("time_start") or act.get("start_time") or ""
+                duration = act.get("duration_minutes") or act.get("duration_min")
+                if isinstance(duration, str):
+                    m = re.search(r"\d+", duration)
+                    duration = int(m.group()) if m else None
+                events.append({
+                    "day": day_num,
+                    "time": str(time_start),
+                    "label": act.get("name", slot_name),
+                    "duration_min": duration,
+                    "slot": slot_name,
+                    "type": "activity",
+                    "sort_key": _to_minutes(str(time_start))
+                })
+    else:
+        # days_raw is list of day objects (StructuredItinerary format)
+        if isinstance(days_raw, dict):
+            days_raw = list(days_raw.values())
+        for day_obj in days_raw:
+            if not isinstance(day_obj, dict):
                 continue
-            time_start = act.get("time_start") or act.get("start_time") or ""
-            duration = act.get("duration_minutes") or act.get("duration_min")
-            if isinstance(duration, str):
-                m = re.search(r"\d+", duration)
-                duration = int(m.group()) if m else None
-            events.append({
-                "day": day_num,
-                "time": str(time_start),
-                "label": act.get("name", slot_key),
-                "duration_min": duration,
-                "slot": slot_key,
-                "type": "activity",
-                "sort_key": _to_minutes(str(time_start))
-            })
+            day_num = day_obj.get("day_number", day_obj.get("day", 1))
+            for slot_key in ("morning", "afternoon", "evening"):
+                slot = day_obj.get(slot_key) or {}
+                if not isinstance(slot, dict):
+                    continue
+                act = slot.get("activity") or slot.get("restaurant") or {}
+                if not isinstance(act, dict) or not act:
+                    continue
+                time_start = act.get("time_start") or act.get("start_time") or ""
+                duration = act.get("duration_minutes") or act.get("duration_min")
+                if isinstance(duration, str):
+                    m = re.search(r"\d+", duration)
+                    duration = int(m.group()) if m else None
+                events.append({
+                    "day": day_num,
+                    "time": str(time_start),
+                    "label": act.get("name", slot_key),
+                    "duration_min": duration,
+                    "slot": slot_key,
+                    "type": "activity",
+                    "sort_key": _to_minutes(str(time_start))
+                })
 
     events.sort(key=lambda e: (e.get("day", 0), e.get("sort_key", 0)))
     return json.dumps(events, default=str)
