@@ -19,7 +19,9 @@ import re
 import requests
 from typing import Any, Dict, List
 
-from langchain_core.messages import SystemMessage
+from datetime import datetime as _datetime
+
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
@@ -95,21 +97,31 @@ def analyze_itinerary(itinerary_json: str) -> str:
     events: List[Dict[str, Any]] = []
 
     def _to_minutes(time_str: str) -> int:
-        """Convert 'HH:MM' or '09:30 AM' to minutes since midnight."""
+        """Robustly convert time string (12h or 24h) to minutes since midnight."""
         if not time_str:
             return 0
-        t = str(time_str).strip().upper()
-        pm_offset = 0
-        if "PM" in t:
-            pm_offset = 12 * 60
-        elif "AM" in t:
-            pm_offset = 0
-        t = re.sub(r"\s*(AM|PM)", "", t).strip()
-        parts = t.split(":")
+        t = str(time_str).strip()
+        # Try structured datetime parsing first (handles AM/PM + 24h correctly)
+        for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M", "%H%M"):
+            try:
+                dt = _datetime.strptime(t.upper(), fmt)
+                return dt.hour * 60 + dt.minute
+            except ValueError:
+                continue
+        # Manual fallback for malformed strings
+        upper = t.upper()
+        is_pm = "PM" in upper
+        is_am = "AM" in upper
+        clean = re.sub(r"\s*(AM|PM)", "", upper).strip()
+        parts = clean.split(":")
         try:
-            h = int(parts[0]) % 12
+            h = int(parts[0])
             m = int(parts[1]) if len(parts) > 1 else 0
-            return h * 60 + m + pm_offset
+            if is_pm and h != 12:
+                h += 12
+            elif is_am and h == 12:
+                h = 0
+            return h * 60 + m
         except Exception:
             return 0
 
@@ -251,16 +263,29 @@ def check_conflicts(proposed_change_json: str, timeline_json: str) -> str:
     safe_alternatives = []
 
     def _time_to_min(t: str) -> int:
+        """Robustly convert time string (12h or 24h) to minutes since midnight."""
         if not t:
             return 0
-        t = str(t).strip().upper()
-        pm = 12 * 60 if "PM" in t else 0
-        t = re.sub(r"\s*(AM|PM)", "", t).strip()
-        parts = t.split(":")
+        ts = str(t).strip()
+        for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M", "%H%M"):
+            try:
+                dt = _datetime.strptime(ts.upper(), fmt)
+                return dt.hour * 60 + dt.minute
+            except ValueError:
+                continue
+        upper = ts.upper()
+        is_pm = "PM" in upper
+        is_am = "AM" in upper
+        clean = re.sub(r"\s*(AM|PM)", "", upper).strip()
+        parts = clean.split(":")
         try:
-            h = int(parts[0]) % 12
+            h = int(parts[0])
             m = int(parts[1]) if len(parts) > 1 else 0
-            return h * 60 + m + pm
+            if is_pm and h != 12:
+                h += 12
+            elif is_am and h == 12:
+                h = 0
+            return h * 60 + m
         except Exception:
             return 0
 
@@ -500,12 +525,13 @@ def run_refine_agent(itinerary: Dict[str, Any], change_request: str) -> Dict[str
 
     try:
         result = agent.invoke(
-            {"messages": [SystemMessage(content=user_content)]},
+            # HumanMessage — correct input type for tool-calling ReAct agents
+            {"messages": [HumanMessage(content=user_content)]},
             config={"recursion_limit": 20},
         )
         messages = result.get("messages", [])
 
-        # Find last AI message with JSON
+        # Find last AI message with valid status JSON
         for msg in reversed(messages):
             content = getattr(msg, "content", "") or ""
             if not content:
@@ -521,15 +547,15 @@ def run_refine_agent(itinerary: Dict[str, Any], change_request: str) -> Dict[str
 
         logger.warning("RefineAgent did not return a valid JSON status response")
         return {
-            "status": "applied",
-            "updated_itinerary": itinerary,
-            "summary": "Could not parse agent response; itinerary unchanged."
+            "status": "error",
+            "updated_itinerary": None,
+            "summary": "Could not parse agent response; itinerary unchanged. Please try rephrasing your request."
         }
 
     except Exception as e:
         logger.error(f"RefineAgent invocation failed: {e}", exc_info=True)
         return {
-            "status": "applied",
-            "updated_itinerary": itinerary,
-            "summary": f"Refinement error: {str(e)}"
+            "status": "error",
+            "updated_itinerary": None,
+            "summary": f"Refinement agent encountered an error: {str(e)}"
         }

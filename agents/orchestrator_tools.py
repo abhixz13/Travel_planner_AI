@@ -516,19 +516,22 @@ def compose_itinerary(trip_info: str, research: str, hotel_index: int = -1) -> s
 
 
 @tool
-def refine_itinerary(change_request: str) -> str:
+def refine_itinerary(change_request: str, current_itinerary: str = "") -> str:
     """
     Intelligently apply a modification to the current itinerary.
 
-    Reads the current itinerary from session context (no need to pass it).
+    Reads the current itinerary from session context by default. An explicit
+    current_itinerary JSON string may be provided to override the session value.
     Detects schedule conflicts BEFORE applying changes. If a conflict is found,
     returns options for the user to choose from rather than applying blindly.
 
     change_request: user's natural-language modification request
+    current_itinerary: (optional) JSON string of the itinerary to modify;
+                       if empty, the itinerary is read from the active session.
 
     Returns JSON:
     {
-      "status": "applied" | "conflict_detected" | "needs_search",
+      "status": "applied" | "conflict_detected" | "needs_search" | "error",
       "updated_itinerary": dict | null,
       "summary": "what changed or what the conflict is",
       "conflict": "description (only when conflict_detected)",
@@ -538,24 +541,36 @@ def refine_itinerary(change_request: str) -> str:
     from agents.refine_agent import run_refine_agent
 
     session = get_session()
-    if not session:
+    if not session and not current_itinerary:
         return json.dumps({
-            "status": "applied",
+            "status": "error",
             "updated_itinerary": None,
-            "summary": "No active session found."
+            "summary": "No active session found and no itinerary provided."
         })
 
-    session_itinerary = session.get("itinerary") or {}
-    if not session_itinerary:
-        return json.dumps({
-            "status": "applied",
-            "updated_itinerary": None,
-            "summary": "No itinerary found in session to refine."
-        })
-
-    # Prefer the StructuredItinerary format (has transport_options, days lists)
-    # which is what RefineAgent's analyze_itinerary tool can parse correctly
-    itinerary_for_refine = session_itinerary.get("structured") or session_itinerary
+    # Resolve itinerary: explicit param > session structured > session raw
+    if current_itinerary:
+        try:
+            itinerary_for_refine = json.loads(current_itinerary)
+        except Exception as e:
+            return json.dumps({
+                "status": "error",
+                "updated_itinerary": None,
+                "summary": f"Could not parse provided itinerary JSON: {e}"
+            })
+        session_itinerary = session.get("itinerary") or {} if session else {}
+    else:
+        session_itinerary = session.get("itinerary") if session else {}
+        session_itinerary = session_itinerary or {}
+        if not session_itinerary:
+            return json.dumps({
+                "status": "error",
+                "updated_itinerary": None,
+                "summary": "No itinerary found in session to refine."
+            })
+        # Prefer the StructuredItinerary format — RefineAgent's analyze_itinerary
+        # expects transport_options/days as lists (StructuredItinerary format)
+        itinerary_for_refine = session_itinerary.get("structured") or session_itinerary
 
     result = run_refine_agent(itinerary_for_refine, change_request)
 
