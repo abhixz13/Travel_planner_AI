@@ -235,27 +235,62 @@ def analyze_itinerary(itinerary_json: str) -> str:
             if not isinstance(day_obj, dict):
                 continue
             day_num = day_obj.get("day_number", day_obj.get("day", 1))
-            for slot_key in ("morning", "afternoon", "evening"):
-                slot = day_obj.get(slot_key) or {}
-                if not isinstance(slot, dict):
-                    continue
-                act = slot.get("activity") or slot.get("restaurant") or {}
-                if not isinstance(act, dict) or not act:
-                    continue
-                time_start = act.get("time_start") or act.get("start_time") or ""
-                duration = act.get("duration_minutes") or act.get("duration_min")
-                if isinstance(duration, str):
-                    m = re.search(r"\d+", duration)
-                    duration = int(m.group()) if m else None
-                events.append({
-                    "day": day_num,
-                    "time": str(time_start),
-                    "label": act.get("name", slot_key),
-                    "duration_min": duration,
-                    "slot": slot_key,
-                    "type": "activity",
-                    "sort_key": _to_minutes(str(time_start))
-                })
+
+            # Prefer new 5-slot schedule if present
+            schedule = day_obj.get("schedule") if isinstance(day_obj.get("schedule"), dict) else None
+            if schedule:
+                # slot_name → content extractor (MealSlot containers have .restaurant or .activity)
+                new_slots = [
+                    ("breakfast",          schedule.get("breakfast") or {}),
+                    ("morning_activity",   {"activity": schedule.get("morning_activity")} if schedule.get("morning_activity") else {}),
+                    ("lunch",              schedule.get("lunch") or {}),
+                    ("afternoon_activity", {"activity": schedule.get("afternoon_activity")} if schedule.get("afternoon_activity") else {}),
+                    ("evening",            schedule.get("evening") or {}),
+                ]
+                for slot_name, slot_data in new_slots:
+                    if not isinstance(slot_data, dict) or not slot_data:
+                        continue
+                    # MealSlot: try .restaurant first, then .activity
+                    act = slot_data.get("activity") or slot_data.get("restaurant") or {}
+                    if not isinstance(act, dict) or not act:
+                        continue
+                    time_start = act.get("time_start") or act.get("time") or act.get("start_time") or ""
+                    duration = act.get("duration_minutes") or act.get("duration_min")
+                    if isinstance(duration, str):
+                        m = re.search(r"\d+", duration)
+                        duration = int(m.group()) if m else None
+                    events.append({
+                        "day": day_num,
+                        "time": str(time_start),
+                        "label": act.get("name", slot_name),
+                        "duration_min": duration,
+                        "slot": slot_name,
+                        "type": "activity",
+                        "sort_key": _to_minutes(str(time_start))
+                    })
+            else:
+                # Legacy 3-slot fallback
+                for slot_key in ("morning", "afternoon", "evening"):
+                    slot = day_obj.get(slot_key) or {}
+                    if not isinstance(slot, dict):
+                        continue
+                    act = slot.get("activity") or slot.get("restaurant") or {}
+                    if not isinstance(act, dict) or not act:
+                        continue
+                    time_start = act.get("time_start") or act.get("start_time") or ""
+                    duration = act.get("duration_minutes") or act.get("duration_min")
+                    if isinstance(duration, str):
+                        m = re.search(r"\d+", duration)
+                        duration = int(m.group()) if m else None
+                    events.append({
+                        "day": day_num,
+                        "time": str(time_start),
+                        "label": act.get("name", slot_key),
+                        "duration_min": duration,
+                        "slot": slot_key,
+                        "type": "activity",
+                        "sort_key": _to_minutes(str(time_start))
+                    })
 
     events.sort(key=lambda e: (e.get("day", 0), e.get("sort_key", 0)))
     return json.dumps(events, default=str)

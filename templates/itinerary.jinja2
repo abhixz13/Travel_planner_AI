@@ -63,7 +63,11 @@
 {% set s = day.schedule %}
 
 {% if s.breakfast %}
-🥐 **{{ s.breakfast.time }}** Breakfast at **{{ s.breakfast.name }}** ({{ s.breakfast.cuisine }}, {{ s.breakfast.price_range }}) — {{ s.breakfast.description }}
+{% if s.breakfast.restaurant %}
+🥐 **{{ s.breakfast.restaurant.time }}** Breakfast at **{{ s.breakfast.restaurant.name }}** ({{ s.breakfast.restaurant.cuisine }}, {{ s.breakfast.restaurant.price_range }}) — {{ s.breakfast.restaurant.description }}
+{% elif s.breakfast.activity %}
+🥐 **{{ s.breakfast.activity.time_start }}** {{ s.breakfast.activity.name }} — {{ s.breakfast.activity.description }}
+{% endif %}
 {% endif %}
 
 {% if s.morning_activity %}
@@ -71,19 +75,23 @@
 {% endif %}
 
 {% if s.lunch %}
-🍜 **{{ s.lunch.time }}** Lunch at **{{ s.lunch.name }}** ({{ s.lunch.cuisine }}, {{ s.lunch.price_range }}) — {{ s.lunch.description }}
+{% if s.lunch.restaurant %}
+🍜 **{{ s.lunch.restaurant.time }}** Lunch at **{{ s.lunch.restaurant.name }}** ({{ s.lunch.restaurant.cuisine }}, {{ s.lunch.restaurant.price_range }}) — {{ s.lunch.restaurant.description }}
+{% elif s.lunch.activity %}
+🍜 **{{ s.lunch.activity.time_start }}** {{ s.lunch.activity.name }} — {{ s.lunch.activity.description }}
+{% endif %}
 {% endif %}
 
 {% if s.afternoon_activity %}
 ☀️ **{{ s.afternoon_activity.time_start }}** {{ s.afternoon_activity.name }} ({{ s.afternoon_activity.duration_minutes }}min{% if s.afternoon_activity.cost_adult %}, ${{ s.afternoon_activity.cost_adult | int }}/adult{% endif %}) — {{ s.afternoon_activity.description }}{% if s.afternoon_activity.tips %} *Tip: {{ s.afternoon_activity.tips[0] }}*{% endif %}
 {% endif %}
 
-{% if s.dinner %}
-🍽️ **{{ s.dinner.time }}** Dinner at **{{ s.dinner.name }}** ({{ s.dinner.cuisine }}, {{ s.dinner.price_range }}) — {{ s.dinner.description }}
+{% if s.evening %}
+{% if s.evening.restaurant %}
+🍽️ **{{ s.evening.restaurant.time }}** Dinner at **{{ s.evening.restaurant.name }}** ({{ s.evening.restaurant.cuisine }}, {{ s.evening.restaurant.price_range }}) — {{ s.evening.restaurant.description }}
+{% elif s.evening.activity %}
+🌙 **{{ s.evening.activity.time_start }}** {{ s.evening.activity.name }} ({{ s.evening.activity.duration_minutes }}min) — {{ s.evening.activity.description }}
 {% endif %}
-
-{% if s.evening_activity %}
-🌙 **{{ s.evening_activity.time_start }}** {{ s.evening_activity.name }} ({{ s.evening_activity.duration_minutes }}min) — {{ s.evening_activity.description }}
 {% endif %}
 
 {% else %}
@@ -95,7 +103,6 @@
 🌅 **{{ day.morning.restaurant.time }}** {{ day.morning.restaurant.meal_type | title }} at {{ day.morning.restaurant.name }} ({{ day.morning.restaurant.cuisine }}, {{ day.morning.restaurant.price_range }}) — {{ day.morning.restaurant.description }}
 {% endif %}
 {% endif %}
-
 {% if day.afternoon %}
 {% if day.afternoon.activity %}
 ☀️ **{{ day.afternoon.activity.time_start }}** {{ day.afternoon.activity.name }} ({{ day.afternoon.activity.duration_minutes }}min{% if day.afternoon.activity.cost_adult %}, ${{ day.afternoon.activity.cost_adult }}{% endif %}) — {{ day.afternoon.activity.description }}{% if day.afternoon.activity.tips %} *{{ day.afternoon.activity.tips[0] }}*{% endif %}
@@ -103,7 +110,6 @@
 ☀️ **{{ day.afternoon.restaurant.time }}** {{ day.afternoon.restaurant.meal_type | title }} at {{ day.afternoon.restaurant.name }} ({{ day.afternoon.restaurant.cuisine }}, {{ day.afternoon.restaurant.price_range }}) — {{ day.afternoon.restaurant.description }}
 {% endif %}
 {% endif %}
-
 {% if day.evening %}
 {% if day.evening.activity %}
 🌙 **{{ day.evening.activity.time_start }}** {{ day.evening.activity.name }} ({{ day.evening.activity.duration_minutes }}min{% if day.evening.activity.cost_adult %}, ${{ day.evening.activity.cost_adult }}{% endif %}) — {{ day.evening.activity.description }}{% if day.evening.activity.tips %} *{{ day.evening.activity.tips[0] }}*{% endif %}
@@ -111,7 +117,6 @@
 🌙 **{{ day.evening.restaurant.time }}** {{ day.evening.restaurant.meal_type | title }} at {{ day.evening.restaurant.name }} ({{ day.evening.restaurant.cuisine }}, {{ day.evening.restaurant.price_range }}) — {{ day.evening.restaurant.description }}
 {% endif %}
 {% endif %}
-
 {% endif %}
 
 ---
@@ -165,5 +170,5 @@
 **Ready to refine?** Let me know about any changes to activities, meals, timing, or arrangements!
 
 {% else %}
-**Choose your hotel** (reply 1, 2, or 3) to see your detailed full-journey itinerary — including departure day, daily plans with meals, return day, and a budget summary!
+**Choose your hotel** (reply 1, 2, or 3) to see your detailed full-journey itinerary — departure day, daily plans with meals, return day, and budget summary!
 {% endif %}

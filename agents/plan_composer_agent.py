@@ -158,25 +158,29 @@ def _register_structured_components(state: GraphState, itinerary: StructuredItin
         day_num = day.day_number
 
         if day.schedule is not None:
-            # New 5-slot structure
+            # New 5-slot structure using MealSlot containers
             sched = day.schedule
-            slot_map = [
-                ("breakfast", "restaurant", sched.breakfast),
-                ("morning_activity", "activity", sched.morning_activity),
-                ("lunch", "restaurant", sched.lunch),
-                ("afternoon_activity", "activity", sched.afternoon_activity),
-                ("dinner", "restaurant", sched.dinner),
-                ("evening_activity", "activity", sched.evening_activity),
-            ]
-            for slot_name, comp_type, comp in slot_map:
-                if comp is not None:
-                    register_component(
-                        state,
-                        component_data=itinerary_to_dict(comp),
-                        component_type=comp_type,
-                        day_number=day_num,
-                        time_slot=slot_name,
-                    )
+
+            def _reg_meal_slot(slot_name: str, meal_slot):
+                """Extract and register the content of a MealSlot."""
+                if meal_slot is None:
+                    return
+                if meal_slot.restaurant is not None:
+                    register_component(state, itinerary_to_dict(meal_slot.restaurant),
+                                       "restaurant", day_num, slot_name)
+                elif meal_slot.activity is not None:
+                    register_component(state, itinerary_to_dict(meal_slot.activity),
+                                       "activity", day_num, slot_name)
+
+            _reg_meal_slot("breakfast", sched.breakfast)
+            if sched.morning_activity is not None:
+                register_component(state, itinerary_to_dict(sched.morning_activity),
+                                   "activity", day_num, "morning_activity")
+            _reg_meal_slot("lunch", sched.lunch)
+            if sched.afternoon_activity is not None:
+                register_component(state, itinerary_to_dict(sched.afternoon_activity),
+                                   "activity", day_num, "afternoon_activity")
+            _reg_meal_slot("evening", sched.evening)
         else:
             # Legacy 3-slot fallback
             def _reg_legacy_slot(slot, slot_name: str):
@@ -305,13 +309,16 @@ Generate {duration} full activity days. For EACH day:
 - theme: catchy day theme
 - day_type: "full_day"
 - morning: null, afternoon: null, evening: null (leave these null — use schedule instead)
-- schedule: a FullDaySchedule with ALL of these slots:
-  * breakfast: Restaurant object — morning meal around 7:30-8:30 AM
-  * morning_activity: Activity object — main morning experience around 9:30-11:30 AM
-  * lunch: Restaurant object — midday meal around 12:30-1:30 PM
-  * afternoon_activity: Activity object — afternoon experience around 2:00-4:30 PM
-  * dinner: Restaurant object — evening meal around 6:30-7:30 PM
-  * evening_activity: Activity object — optional evening experience (show, dessert walk, etc.) OR null
+- schedule: a FullDaySchedule with the following 5 named fields.
+
+  IMPORTANT — breakfast, lunch, and evening are MealSlot objects (each has an optional
+  `restaurant` field and an optional `activity` field; populate only one per slot):
+  * breakfast: {{ "restaurant": {{Restaurant object, meal_type="breakfast", time ~7:30-8:30 AM}} }}
+  * morning_activity: Activity object directly — main morning experience ~9:30-11:30 AM
+  * lunch: {{ "restaurant": {{Restaurant object, meal_type="lunch", time ~12:30-1:30 PM}} }}
+  * afternoon_activity: Activity object directly — afternoon experience ~2:00-4:30 PM
+  * evening: {{ "restaurant": {{Restaurant object, meal_type="dinner", time ~6:30-7:30 PM}} }}
+    OR {{ "activity": {{Activity object, evening show/event, time ~7:00-9:00 PM}} }} if dinner not needed
 
 === RETURN DAY (return_day field) ===
 Generate a `return_day` object with:

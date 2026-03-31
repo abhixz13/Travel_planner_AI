@@ -132,13 +132,21 @@ function DayCard({ day, index }) {
   const [open, setOpen] = useState(index === 0);
   const sched = day.schedule;
 
+  // MealSlot unwrap: breakfast/lunch/evening are {restaurant?, activity?} objects
+  const _unwrapMealSlot = (slotLabel, icon, color, mealSlot) => {
+    if (!mealSlot) return null;
+    const item = mealSlot.restaurant || mealSlot.activity;
+    if (!item) return null;
+    const kind = mealSlot.restaurant ? 'restaurant' : 'activity';
+    return { icon, label: slotLabel, color, item, kind };
+  };
+
   const slots = sched ? [
-    sched.breakfast   && { icon: <Coffee className="w-3 h-3" />, label: 'Breakfast', color: 'text-amber-600', item: sched.breakfast,        kind: 'restaurant' },
-    sched.morning_activity && { icon: <Sun className="w-3 h-3" />,    label: 'Morning',   color: 'text-orange-500', item: sched.morning_activity, kind: 'activity' },
-    sched.lunch       && { icon: <Utensils className="w-3 h-3" />, label: 'Lunch',     color: 'text-green-600',  item: sched.lunch,           kind: 'restaurant' },
-    sched.afternoon_activity && { icon: <Sun className="w-3 h-3" />,  label: 'Afternoon', color: 'text-yellow-600', item: sched.afternoon_activity, kind: 'activity' },
-    sched.dinner      && { icon: <Utensils className="w-3 h-3" />, label: 'Dinner',    color: 'text-purple-600', item: sched.dinner,          kind: 'restaurant' },
-    sched.evening_activity && { icon: <Moon className="w-3 h-3" />,   label: 'Evening',   color: 'text-indigo-600', item: sched.evening_activity, kind: 'activity' },
+    _unwrapMealSlot('Breakfast', <Coffee className="w-3 h-3" />, 'text-amber-600', sched.breakfast),
+    sched.morning_activity && { icon: <Sun className="w-3 h-3" />, label: 'Morning', color: 'text-orange-500', item: sched.morning_activity, kind: 'activity' },
+    _unwrapMealSlot('Lunch', <Utensils className="w-3 h-3" />, 'text-green-600', sched.lunch),
+    sched.afternoon_activity && { icon: <Sun className="w-3 h-3" />, label: 'Afternoon', color: 'text-yellow-600', item: sched.afternoon_activity, kind: 'activity' },
+    _unwrapMealSlot('Evening', <Moon className="w-3 h-3" />, 'text-purple-600', sched.evening),
   ].filter(Boolean) : [];
 
   const legacySlots = !sched && day.morning ? [

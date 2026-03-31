@@ -97,17 +97,26 @@ class TimeSlot(BaseModel):
 
 # ======================== New 5-slot schedule ========================
 
+class MealSlot(BaseModel):
+    """
+    A flexible slot that can contain either an Activity or a Restaurant.
+    Used for breakfast, lunch, and evening slots where the content can vary.
+    """
+    activity: Optional[Activity] = Field(None, description="Activity content for this slot")
+    restaurant: Optional[Restaurant] = Field(None, description="Dining content for this slot")
+
+
 class FullDaySchedule(BaseModel):
     """
-    5-slot daily schedule replacing the legacy 3-slot structure.
+    5-slot daily schedule replacing the legacy 3-slot TimeSlot structure.
+    Provides named fields: breakfast → morning_activity → lunch → afternoon_activity → evening.
     Each slot is Optional so partial generation still validates.
     """
-    breakfast: Optional[Restaurant] = Field(None, description="Morning meal, typically 7:30-9:00 AM")
+    breakfast: Optional[MealSlot] = Field(None, description="Morning meal, typically 7:30-9:00 AM")
     morning_activity: Optional[Activity] = Field(None, description="Morning activity, typically 9:30 AM - 12:00 PM")
-    lunch: Optional[Restaurant] = Field(None, description="Midday meal, typically 12:30-1:30 PM")
+    lunch: Optional[MealSlot] = Field(None, description="Midday meal, typically 12:30-1:30 PM")
     afternoon_activity: Optional[Activity] = Field(None, description="Afternoon activity, typically 2:00-5:00 PM")
-    dinner: Optional[Restaurant] = Field(None, description="Evening meal, typically 6:30-8:00 PM")
-    evening_activity: Optional[Activity] = Field(None, description="Optional evening activity after dinner")
+    evening: Optional[MealSlot] = Field(None, description="Evening slot — dinner or evening activity, typically 6:30-9:00 PM")
 
 
 # ======================== Departure & Return Day Models ========================
@@ -155,7 +164,7 @@ class TripBudgetSummary(BaseModel):
 class DayType(str, Enum):
     departure = "departure"
     full_day = "full_day"
-    return_day = "return_day"
+    return_ = "return"  # trailing underscore avoids Python keyword conflict; value is "return"
 
 
 class DayItinerary(BaseModel):
